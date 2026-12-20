@@ -1,7 +1,7 @@
 # Re-entry logger
 
 This fork adds a **Re-entry logger** page to Space Calibrator. It's only for debugging: none of the fixes depend on it, so it's safe to turn off.
-The page is hidden until you turn on "Show re-entry logger" on the New features page. It records either way.
+The page is hidden until you turn on "Show re-entry logger" on the Other Fixes page. It records either way.
 
 It records both tracking systems while you play and measures how far the base-station trackers (waist, feet) jump relative to the headset
 each time they lose base-station tracking and come back.
@@ -46,9 +46,9 @@ To undo, put `SpaceCalibrator.original.exe` back.
 
 ## Recording
 
-- Recording starts by itself when Space Calibrator starts. Turn off "Toggle debugging" on the **New features** page if you don't want that, and use **Start recording** instead.
+- Recording starts by itself when Space Calibrator starts. Turn off "Toggle debugging" on the **Other Fixes** page if you don't want that, and use **Start recording** instead.
 - Old recordings are deleted when a new one starts: the new one and the session before it are kept. Two days after you turn off recording, those are deleted too, the next time Space Calibrator opens. A recording stops at 1 GB, which is about 18 hours. Turn off "Toggle debug file deletion" on the same page to keep the last ten (or `max_recordings` in `reentry_logger.ini`, 0 for no limit), or copy the ones you need somewhere else.
-- **Save debug report** on the **New features** page puts your settings, logs and the end of your latest recordings in one file on your desktop. Nothing is uploaded.
+- **Save debug report** on the **Tracking Fixes** page puts your settings, logs and the end of your latest recordings in one file on your desktop. Nothing is uploaded.
 - **Turn continuous calibration off.** It keeps moving the offset and hides the jumps. The page warns
   you if it is on. Do one careful normal calibration first.
 - Upstream's "auto-fix playspace jumps" setting can also change the calibration on its own. The log
@@ -120,7 +120,7 @@ sessions. If the headset re-centres or redraws its boundary, `standing_zero_chan
 
 ## Base station fix (experimental)
 
-"Hold base stations still" on the **New features** page, off by default.
+"Hold base stations still" on the **Tracking Fixes** page, off by default.
 
 SteamVR measures a tracker relative to one base station and keeps re-estimating where that station is. Each new estimate moves every tracker seen by that station, with or without a tracking loss. With the setting on, starting a calibration saves the base station poses, and the driver swaps the live estimate for the saved one before applying the calibration.
 

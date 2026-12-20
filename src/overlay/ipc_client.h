@@ -19,6 +19,7 @@ public:
     void ResetCalibration();
     void RequestVirtualDesktopProps();
     void PollPoses();
+    bool PollSystemButton(protocol::SharedData_SystemButton& systemButton);
 
 private:
     bool m_connected = false;
@@ -27,6 +28,7 @@ private:
     ::IpcOperation_t m_deviceTransformOperation;
     ::IpcOperation_t m_hmdMetaOperation;
     ::IpcOperation_t m_stationHoldOperation;
+    ::IpcOperation_t m_systemButtonOperation;
 
     ipc::protocol::Command_SetDeviceTransform_t m_transforms[vr::k_unMaxTrackedDeviceCount] = {};
 

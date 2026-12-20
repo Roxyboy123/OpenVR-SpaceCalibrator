@@ -195,6 +195,7 @@ public:
     void calibrationTick(const double currentTime);
     void resetCalibrationForDevice(const vr::TrackedDeviceIndex_t deviceIndex); // resets the given device's pose to the raw pose
     void apply(); // applies the calibration to the VR runtime
+    [[nodiscard]] bool canBeApplied() const; // whether the devices it needs are tracking
 
     // finds the device id given props, if and only if device id is invalid
     void assignTarget(CalibrationDevice& device);

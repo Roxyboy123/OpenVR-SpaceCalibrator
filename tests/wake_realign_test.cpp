@@ -29,6 +29,8 @@ struct Person {
     Correction applied; // by the realigner
     std::vector<Eigen::Vector3d> room;
     bool tPose = false;
+    bool trackersOn = true;
+    bool handsNearby = true;
     bool otherControllers = false; // held ones are tracked like the trackers, the headset's own lie on a table
     double headTurn = 0.0;
     bool moving = true;
@@ -57,6 +59,8 @@ struct Person {
                 const Correction all = applied.after(drift);
                 s.leftHandWithTrackers = all.apply(*s.leftHand);
                 s.rightHandWithTrackers = all.apply(*s.rightHand);
+                if (!handsNearby)
+                    s.leftHandWithTrackers = s.rightHandWithTrackers = all.apply(Eigen::Vector3d(2.5, floor + 0.8, 0.0));
                 s.leftHand = Eigen::Vector3d(2.0, floor + 0.8, 1.0);
                 s.rightHand = Eigen::Vector3d(2.2, floor + 0.8, 1.0);
                 if (s.head)
@@ -70,11 +74,14 @@ struct Person {
             wear("waist", { 0.0, 0.95, -0.1 }, 0.3);
             wear("left", { -0.12, 0.1, step }, 2.0);
             wear("right", { 0.12, 0.1, -step }, -1.0);
+            const Eigen::Vector3d waist = s.trackers["waist"].pos;
+            if (!trackersOn)
+                s.trackers.clear();
             if (const auto c = realigner.update(s)) {
                 applied = c->after(applied);
                 corrections++;
                 if (realigner.lastEvent() != Event::Realigned)
-                    biggestStep = std::max(biggestStep, (c->apply(s.trackers["waist"].pos) - s.trackers["waist"].pos).norm());
+                    biggestStep = std::max(biggestStep, (c->apply(waist) - waist).norm());
             }
             if (realigner.lastEvent() != Event::None)
                 last = realigner.lastEvent();
@@ -374,6 +381,82 @@ int main()
         p.headTurn = 0.0;
         p.run(1000);
         check(p.error() < 0.06, "other controllers: and gets evened out");
+    }
+
+    for (const Correction& m : { moved, Correction { 0.768, { 0.4, -0.03, 0.2 } }, Correction { -2.5, { 0.4, -0.1, 0.9 } } }) {
+        Person p;
+        p.otherControllers = true;
+        p.trackersOn = false;
+        p.room = room;
+        p.run(30);
+        check(p.corrections == 0 && p.last == Event::None, "only controllers: does nothing while playing");
+        p.sleep(m);
+        p.run(6);
+        check(p.corrections == 1 && p.last == Event::RoomRealigned && p.error() < 0.001, "only controllers: the boundary fixes a sleep");
+        check((p.realigner.room()[0] - p.room[0]).norm() < 1e-9, "only controllers: and the new boundary goes with it");
+        p.sleep({});
+        p.run(6);
+        check(p.corrections == 1 && p.last == Event::NotNeeded, "only controllers: a sleep that moved nothing changes nothing");
+    }
+    {
+        Person p;
+        p.otherControllers = true;
+        p.trackersOn = false;
+        p.room = room;
+        p.run(30);
+        const Eigen::Vector3d corner = p.realigner.room()[0];
+        p.handsNearby = false;
+        p.sleep(moved);
+        p.run(120);
+        check(p.corrections == 0 && p.realigner.state() == State::WaitingForPose, "only controllers: waits until they're picked up");
+        check((p.realigner.room()[0] - corner).norm() < 1e-9, "only controllers: and keeps the boundary that fits the calibration");
+        p.handsNearby = true;
+        p.run(6);
+        check(p.corrections == 1 && p.error() < 0.001, "only controllers: then fixes them");
+        p.realigner.startFrom(p.realigner.room());
+        p.sleep(moved);
+        p.run(6);
+        check(p.corrections == 2 && p.error() < 0.001, "only controllers: a restart too");
+        p.sleep(moved);
+        p.room[1].z() += 0.4;
+        p.run(60);
+        check(p.corrections == 2 && p.last == Event::CannotTell && p.realigner.gaveUp(), "only controllers: says so if the boundary was redrawn");
+        p.run(10);
+        check(p.realigner.gaveUp(), "only controllers: and keeps saying it");
+        p.sleep({});
+        p.run(6);
+        check(!p.realigner.gaveUp() && p.last == Event::NotNeeded, "only controllers: until a sleep it could check");
+    }
+    {
+        Person p;
+        p.otherControllers = true;
+        p.trackersOn = false;
+        p.run(30);
+        p.sleep(moved);
+        p.run(6);
+        check(p.corrections == 0 && p.last == Event::CannotTell, "only controllers: says so without a boundary");
+    }
+    {
+        Person p;
+        p.otherControllers = true;
+        p.room = room;
+        p.run(300);
+        p.trackersOn = false;
+        p.sleep(moved);
+        p.handsNearby = false;
+        p.run(20);
+        check(p.corrections == 0, "trackers turned off: waits for the controllers");
+        p.handsNearby = true;
+        p.run(6);
+        check(p.corrections == 1 && p.error() < 0.001, "trackers turned off: the controllers are enough");
+    }
+    {
+        Person p;
+        p.room = room;
+        p.run(20);
+        p.sleep(moved);
+        p.run(6);
+        check(p.corrections == 1 && p.error() < 0.001, "just calibrated: the boundary fixes a sleep before it learned anything");
     }
 
     std::printf("%d failed\n", failures);

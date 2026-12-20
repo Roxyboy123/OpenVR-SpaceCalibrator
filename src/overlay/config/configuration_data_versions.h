@@ -221,6 +221,10 @@ namespace spacecal {
                 bool ignore_boundary_reloads = true;
                 bool show_reentry_logger = false; // only the page, it records either way
                 bool wait_for_late_devices = true;
+                bool system_button_opens_menu = false; // experimental: for Index controllers with a Steam Frame
+                bool desktop_pointer = false; // experimental: the same, for pointing at the desktops in the SteamVR menu
+                bool index_fixes_set_up = false; // whether those two were turned on once, when that combination was found
+                bool index_notice = false; // whether to still tell the user about that
                 bool auto_launch_set_up = false; // whether opening with SteamVR was turned on once. SteamVR keeps the switch
                 bool experimental_offered = false; // whether the question about the experimental features was answered
 

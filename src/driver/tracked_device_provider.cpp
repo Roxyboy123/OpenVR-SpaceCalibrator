@@ -393,6 +393,32 @@ void ServerTrackedDeviceProvider::HandleQuirks(ipc::protocol::DeviceQuirks_t qui
     }
 }
 
+void ServerTrackedDeviceProvider::HandleSystemButtonTap(vr::PropertyContainerHandle_t controller)
+{
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        if (vr::VRProperties()->TrackedDeviceToPropertyContainer(i) == controller) {
+            std::lock_guard lock(m_systemButtonMutex);
+            m_systemButton.unTaps[i]++;
+            m_ipcServer.UpdateSystemButton(m_systemButton);
+            return;
+        }
+    }
+}
+
+void ServerTrackedDeviceProvider::HandleTrigger(vr::PropertyContainerHandle_t controller, const bool held)
+{
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        if (vr::VRProperties()->TrackedDeviceToPropertyContainer(i) == controller) {
+            std::lock_guard lock(m_systemButtonMutex);
+            if (held)
+                m_systemButton.unTriggerPresses[i]++;
+            m_systemButton.bTriggerHeld[i] = held;
+            m_ipcServer.UpdateSystemButton(m_systemButton);
+            return;
+        }
+    }
+}
+
 void ServerTrackedDeviceProvider::ResetCalibration()
 {
     // @TODO: idk what would be more correct than "random fucking offsets"

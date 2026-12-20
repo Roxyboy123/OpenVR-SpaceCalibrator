@@ -110,8 +110,10 @@ enum Version_t {
     IPC_PROTOCOL_VER_4,
     IPC_PROTOCOL_VER_5,
     IPC_PROTOCOL_VER_6, // added SharedData_StationHold
+    IPC_PROTOCOL_VER_7, // added SharedData_SystemButton
+    IPC_PROTOCOL_VER_8, // added triggers to SharedData_SystemButton
 
-    IPC_PROTOCOL_CURRENT = IPC_PROTOCOL_VER_6,
+    IPC_PROTOCOL_CURRENT = IPC_PROTOCOL_VER_8,
 };
 
 enum CommandType_t : uint8_t {
@@ -232,9 +234,17 @@ struct SharedData_StationHold {
     Station_t stations[k_unMaxHeldStations] = {};
 };
 
+// How often each device's system button was tapped and its trigger pulled since SteamVR started, see system_button.h
+struct SharedData_SystemButton {
+    uint32_t unTaps[vr::k_unMaxTrackedDeviceCount] = {};
+    uint32_t unTriggerPresses[vr::k_unMaxTrackedDeviceCount] = {};
+    uint8_t bTriggerHeld[vr::k_unMaxTrackedDeviceCount] = {};
+};
+
 constexpr uint32_t k_unSharedMemoryPoseSize = vr::k_unMaxTrackedDeviceCount * sizeof(vr::DriverPose_t);
 constexpr uint32_t k_unSharedMemoryDeviceTransformSize = vr::k_unMaxTrackedDeviceCount * sizeof(protocol::Command_SetDeviceTransform_t);
 constexpr uint32_t k_unSharedMemoryStationHoldOffset = k_unSharedMemoryPoseSize + k_unSharedMemoryDeviceTransformSize + sizeof(SharedData_HmdMetadata);
-constexpr uint32_t k_unSharedMemoryElementSize = k_unSharedMemoryStationHoldOffset + sizeof(SharedData_StationHold);
+constexpr uint32_t k_unSharedMemorySystemButtonOffset = k_unSharedMemoryStationHoldOffset + sizeof(SharedData_StationHold);
+constexpr uint32_t k_unSharedMemoryElementSize = k_unSharedMemorySystemButtonOffset + sizeof(SharedData_SystemButton);
 constexpr const char* k_szIpcIdentifier = "SPACE_CALIBRATOR_NOVA";
 }

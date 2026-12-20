@@ -9,6 +9,7 @@
 namespace spacecal {
 struct VRDevice_t {
     bool bIsConnected = false;
+    bool bIsIndexController = false;
     vr::TrackedDeviceIndex_t dwDeviceIndex = vr::k_unTrackedDeviceIndexInvalid;
     vr::ETrackedControllerRole eControllerRole = vr::ETrackedControllerRole::TrackedControllerRole_Invalid;
     vr::TrackedDeviceClass eDeviceClass = vr::TrackedDeviceClass::TrackedDeviceClass_Invalid;
@@ -28,6 +29,11 @@ public:
     const VRDevice_t findVrDevice(const std::string& trackingSystem, const std::string& model, const std::string& serial) const;
 
     const VRDevice_t getVrDevice(const size_t index) const;
+    [[nodiscard]] bool isIndexController(const vr::TrackedDeviceIndex_t device) const { return m_aDevices[device].bIsConnected && m_aDevices[device].bIsIndexController; }
+    // goes up when SteamVR reports that a device changed, so things that depend on the devices don't have to keep checking
+    [[nodiscard]] uint32_t getDeviceChanges() const { return m_deviceChanges; }
+    // whether the SteamVR menu is open. SteamVR says when that changes
+    [[nodiscard]] bool isMenuOpen() const { return m_bMenuOpen; }
     [[nodiscard]] size_t getTrackingSystemCount() const { return m_aTrackingSystems.size(); }
     [[nodiscard]] const std::string& getTrackingSystem(size_t index) const { return m_aTrackingSystems[index]; }
     [[nodiscard]] vr::VROverlayHandle_t getOverlayHandle() const { return m_overlayMainHandle; }
@@ -69,6 +75,8 @@ private:
     static VRState* s_instance;
     bool m_bIsSteamVrAvailable = true;
     bool m_bStateDirty = true;
+    bool m_bMenuOpen = false;
+    uint32_t m_deviceChanges = 0;
     bool m_bNeedsToPowerOnBaseStations = false;
     vr::EVRInitError m_eVrInitError = vr::EVRInitError::VRInitError_None;
     vr::VROverlayHandle_t m_overlayMainHandle = vr::k_ulOverlayHandleInvalid;

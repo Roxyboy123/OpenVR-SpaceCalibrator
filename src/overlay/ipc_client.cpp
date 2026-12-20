@@ -60,6 +60,15 @@ bool IpcClient::Connect()
         .dwSharedMemoryOffset = protocol::k_unSharedMemoryStationHoldOffset,
     };
 
+    m_systemButtonOperation = {
+        .szIdentifier = "SpaceCalibratorNova_SystemButton",
+        .dwSharedMemoryOffset = protocol::k_unSharedMemorySystemButtonOffset,
+    };
+
+    if (!ipc_server_register_operation(m_hIpc, &m_systemButtonOperation)) {
+        LOG_IPC_ERROR("Failed to register system button shared memory operation!");
+    }
+
     if (!ipc_server_register_operation(m_hIpc, &m_stationHoldOperation)) {
         LOG_IPC_ERROR("Failed to register station hold shared memory operation!");
     }
@@ -121,6 +130,13 @@ void IpcClient::RequestVirtualDesktopProps()
     if (spacecal::VRState::getInstance()->isHmdVirtualDesktop()) {
         ipc_client_dispatch_function(m_hIpc, protocol::IPC_COMMAND_REQUEST_VIRTUAL_DESKTOP_PROPS, nullptr, 0);
     }
+}
+bool IpcClient::PollSystemButton(protocol::SharedData_SystemButton& systemButton)
+{
+    if (!m_connected)
+        return false;
+    ipc_client_read_shared_memory(m_hIpc, m_systemButtonOperation, &systemButton, sizeof(systemButton));
+    return true;
 }
 void IpcClient::PollPoses()
 {

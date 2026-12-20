@@ -5,7 +5,8 @@
 // A headset that tracks itself can reload its room map with a different origin when it wakes. The calibration
 // still points at the old origin, so every tracker ends up shifted and turned by the same amount.
 //
-// The room boundary moves with the map, so comparing it before and after the sleep gives the move exactly.
+// The room boundary moves with the map, so comparing it before and after the sleep gives the move exactly. That also
+// works without trackers, with only controllers that are tracked the same way.
 //
 // When that can't be used there's a fallback. While the calibration is good, this learns where each tracker usually
 // sits relative to the head. After a wake it waits for a T-pose held still, and moves the trackers back to where they belong. That gets within a few
@@ -66,6 +67,7 @@ enum class Event {
     None,
     Waiting, // woke up, a T-pose will fix the trackers
     NotNeeded, // woke up, the trackers are fine
+    CannotTell, // woke up, and nothing can tell whether the trackers moved
     SlightlyOff, // woke up, off by little enough to ease it out
     RoomRealigned, // moved them by as much as the room boundary moved
     Realigned, // moved them with a T-pose
@@ -101,6 +103,8 @@ public:
     [[nodiscard]] bool hasLearnedEnough() const;
     // the headset stopped tracking, or the trackers may be off: the room boundary matters right now
     [[nodiscard]] bool needsRoom() const { return m_state == State::Asleep || m_state == State::WaitingForPose || !std::isnan(m_headLostSince); }
+    // the last sleep or restart ended with CannotTell
+    [[nodiscard]] bool gaveUp() const { return m_gaveUp; }
     // what happened in the last update
     [[nodiscard]] Event lastEvent() const { return m_event; }
     [[nodiscard]] double wantedUpdateInterval() const;
@@ -144,6 +148,7 @@ private:
     // whether the trackers would be about where this person wears them. nothing if it can't tell right now
     [[nodiscard]] std::optional<bool> looksWorn(const Snapshot& now, const Correction& c) const;
     std::optional<Correction> updateRoom(const Snapshot& now);
+    void giveUp();
     void startRefining(const Snapshot& now, const Eigen::Vector3d& pivot);
 
     State m_state = State::Learning;
@@ -158,11 +163,12 @@ private:
 
     std::vector<Eigen::Vector3d> m_room; // the one the calibration belongs to
     bool m_startingUp = false;
+    bool m_gaveUp = false;
     std::optional<Correction> m_roomMove; // seen since m_roomMoveSince
     double m_roomMoveSince = NAN;
     int m_roomAgrees = 0;
     int m_roomDisagrees = 0;
-    double m_roomUnknownSince = NAN; // starting up, with a boundary that isn't the saved one
+    double m_roomUnknownSince = NAN; // only the boundary could tell, but it isn't the one from before
 
     double m_headLostSince = NAN;
     double m_headBackSince = NAN;

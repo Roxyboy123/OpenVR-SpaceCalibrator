@@ -16,6 +16,7 @@ public:
     void Shutdown();
 
     void UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::DriverPose_t& pose);
+    void UpdateSystemButton(const protocol::SharedData_SystemButton& systemButton);
 
 private:
     static void Callback_Handshake(::IpcCommandType_t cmdType, ::IpcHandle_t hIpcServer, void* pArguments, void* userdata);
@@ -30,6 +31,7 @@ private:
     ::IpcOperation_t m_deviceTransformOperation;
     ::IpcOperation_t m_hmdMetaOperation;
     ::IpcOperation_t m_stationHoldOperation;
+    ::IpcOperation_t m_systemButtonOperation;
     spacecal::ServerTrackedDeviceProvider* m_driver = nullptr;
 
     static const ::IpcFunction_t m_funcs[];

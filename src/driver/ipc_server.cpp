@@ -108,6 +108,14 @@ void Server::UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::Driver
     ipc_client_read_shared_memory(m_hIpc, m_stationHoldOperation, &m_driver->m_stationHold, sizeof(m_driver->m_stationHold));
 }
 
+void Server::UpdateSystemButton(const protocol::SharedData_SystemButton& systemButton)
+{
+    protocol::SharedData_SystemButton data = systemButton;
+    if (!ipc_server_write_shared_memory(m_hIpc, m_systemButtonOperation, &data, sizeof(data))) {
+        LOG_IPC_ERROR("Tried updating system button buffer, but operation is invalid!");
+    }
+}
+
 bool Server::Connect(spacecal::ServerTrackedDeviceProvider* driver)
 {
     m_hIpc = ::ipc_server_init({
@@ -141,6 +149,15 @@ bool Server::Connect(spacecal::ServerTrackedDeviceProvider* driver)
         .szIdentifier = "SpaceCalibratorNova_StationHold",
         .dwSharedMemoryOffset = protocol::k_unSharedMemoryStationHoldOffset,
     };
+
+    m_systemButtonOperation = {
+        .szIdentifier = "SpaceCalibratorNova_SystemButton",
+        .dwSharedMemoryOffset = protocol::k_unSharedMemorySystemButtonOffset,
+    };
+
+    if (!ipc_server_register_operation(m_hIpc, &m_systemButtonOperation)) {
+        LOG_IPC_ERROR("Failed to register system button shared memory operation!");
+    }
 
     if (!ipc_server_register_operation(m_hIpc, &m_stationHoldOperation)) {
         LOG_IPC_ERROR("Failed to register station hold shared memory operation!");

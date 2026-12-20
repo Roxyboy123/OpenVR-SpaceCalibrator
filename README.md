@@ -1,17 +1,17 @@
 # Space Calibrator Nova: Auto Calibration fork
 
-**Version 2.0.2-beta-3**, built on Space Calibrator Nova 2.0.2-beta
+**Version 2.0.2-beta-4**, built on Space Calibrator Nova 2.0.2-beta
 
 Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
 The usual fix is continuous calibration, which needs an extra tracker mounted on your headset. **This fork is for people who don't want to do that.** You calibrate once, and it keeps your trackers lined up after that.
 
 > [!IMPORTANT]
-> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s and two base stations. They are off until you turn them on. Reports from other setups are very welcome.
+> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s, Index controllers and two base stations. They are off until you turn them on. Reports from other setups are very welcome.
 
 ## How to install
 
-**[Download SpaceCalibrator-2.0.2-beta-3.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-3/SpaceCalibrator-2.0.2-beta-3.zip)**
+**[Download SpaceCalibrator-2.0.2-beta-4.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-4/SpaceCalibrator-2.0.2-beta-4.zip)**
 
 You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
 
@@ -55,7 +55,7 @@ The **UNDO** file only works if you used **INSTALL**, because it needs the backu
 
 - **INSTALL says it didn't work:** the window says why and what to do. The details are in `%APPDATA%\space-calibrator\logs\install.log`, which you can attach to an issue. It can contain your Windows user name.
 - **It doesn't show up in SteamVR:** open SteamVR's **Settings > Startup / Shutdown > Manage add-ons** and make sure it's on.
-- **The New features page disappeared:** Steam can put the original files back when it updates Space Calibrator. Install this again. Your settings are kept.
+- **The Tracking Fixes and Other Fixes pages disappeared:** Steam can put the original files back when it updates Space Calibrator. Install this again. Your settings are kept.
 - **There's no INSTALL file in your download:** you probably got one of GitHub's "Source code" files. Use the download link above.
 
 ## What you need
@@ -68,14 +68,14 @@ The **UNDO** file only works if you used **INSTALL**, because it needs the backu
 
 ## What it adds
 
-Every feature below has its own switch on the **New features** page. Use what works for you and leave the rest off.
+Everything below has its own switch. The tracking ones are on the **Tracking Fixes** page, the rest is on **Other Fixes**. Use what works for you and leave the rest off.
 
 ### Tracking (experimental, off by default)
 
 | Feature | What it fixes |
 | --- | --- |
 | **Hold base stations still** | Trackers that drift or hop while you play, because SteamVR keeps changing its mind about where your base stations are. |
-| **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. |
+| **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. It also works if you only use base station controllers, like Index controllers. |
 | **Fix the trackers after SteamVR restarts** | Having to calibrate again every time you start SteamVR. |
 | **Also fix them with a T-pose** | Trackers that are still off after a sleep. Look straight ahead and hold a T-pose for two seconds to line them up with your body. This also works with base station controllers, like Index controllers. |
 
@@ -83,13 +83,24 @@ The first time you open it, it asks whether you want to turn these on.
 
 The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up. Some headsets don't share theirs with SteamVR. The sleep fix can use the T-pose instead, but the restart fix can't.
 
+### Index controllers with a Steam Frame
+
+| Feature | What it fixes |
+| --- | --- |
+| **Index system button** | The system button doing nothing. Tap it to open or close the SteamVR menu. |
+| **Index pointer for your desktops** | Not being able to point at anything in the SteamVR menu. Open one of your desktops there, point at it and pull the trigger to click, or hold it to drag. |
+
+These turn on by themselves the first time you use Index controllers with a Steam Frame, and it tells you when they do. They do nothing with other headsets.
+
+The pointer moves your Windows mouse. It only works on your desktops, not on the menu buttons around them, because the headset draws those.
+
 ### Calibration and startup (on by default)
 
 | Feature | What it fixes |
 | --- | --- |
 | **Stop calibrations that are stuck** | Calibrations that never finish because a device isn't tracking. It stops after 30 seconds and tells you which device is the problem. |
 | **Progress bar fix** | The progress bar starting over partway through a calibration. |
-| **Wait for devices that turn on late** | Your calibration not being used when a device turns on after Space Calibrator opens. |
+| **Wait for devices that turn on late** | Your calibration not being used when a device turns on after Space Calibrator opens, or when the controller or tracker you calibrated with stays off. |
 | **Open with SteamVR** | Having to open Space Calibrator yourself every time. |
 | **Start minimized** | The window getting in the way. It shows for 3 seconds, then moves to the taskbar. |
 
@@ -119,9 +130,11 @@ Calibrate again if you move a base station.
 
 ## Something not working?
 
-Please tell us, especially if your headset or trackers aren't the ones listed above. That's how this gets better for more setups.
+The **Self help guide** button on the **Tracking Fixes** and **Other Fixes** pages covers the most common problems.
 
-1. On the **New features** page, press **Save debug report** soon after the problem happens. It saves one zip file to your desktop.
+If that doesn't help, please tell us, especially if your headset or trackers aren't the ones listed above. That's how this gets better for more setups.
+
+1. On the **Tracking Fixes** page, press **Save debug report** soon after the problem happens. It saves one zip file to your desktop.
 2. [Open an issue](../../issues). Say which headset and trackers you have, what went wrong and roughly when.
 3. Attach the zip.
 

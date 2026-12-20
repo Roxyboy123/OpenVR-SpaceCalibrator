@@ -2,11 +2,13 @@
 #include "log.h"
 #include "platform.h"
 #include "configuration.h"
+#include "desktop_pointer.h"
 #include "renderer/renderer.h"
 #include "stb_image.h"
 #include "user_interface.h"
 #include "util.h"
 #include "reentry_logger.h"
+#include "steamvr_menu.h"
 #include "vr_core.h"
 
 #include <filesystem>
@@ -355,6 +357,8 @@ void Window::RunLoop()
         ConfigurationManager::getInstance()->saveConfiguration();
     }
 
+    SystemButtonFix systemButtonFix;
+    DesktopPointer desktopPointer;
     double lastFrameStartTime = glfwGetTime();
     bool bKeyboardOpen = false;
     bool bKeyboardJustClosed = false;
@@ -364,6 +368,9 @@ void Window::RunLoop()
         double time = glfwGetTime();
         VRState::getInstance()->updateVrState();
         CalibrationManager::getInstance()->calibrationTick(time);
+        setUpIndexFixes();
+        systemButtonFix.tick();
+        desktopPointer.tick();
         if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
             pReentryLogger->tick(time);
         }
@@ -521,7 +528,9 @@ void Window::RunLoop()
             m_graphicsContext->renderDrawData(ImGui::GetDrawData(), ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
             m_graphicsContext->present(m_windowWidth, m_windowHeight);
 
-            if (m_startupMinimizer.update(time, windowVisible, ImGui::IsAnyMouseDown()))
+            // a question or notice stays on the screen until it's answered
+            const bool busy = ImGui::IsAnyMouseDown() || ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup);
+            if (m_startupMinimizer.update(time, windowVisible, busy))
                 glfwIconifyWindow(m_glfwWindow);
 
             // update vr dashboard if viisble
@@ -538,7 +547,7 @@ void Window::RunLoop()
         constexpr double dashboardInterval = 1.0 / 90.0; // fps
         double waitEventsTimeout = std::max(CalibrationManager::getInstance()->getWantedUpdateInterval(), dashboardInterval);
 
-        if (dashboardVisible && waitEventsTimeout > dashboardInterval)
+        if ((dashboardVisible || desktopPointer.isActive()) && waitEventsTimeout > dashboardInterval)
             waitEventsTimeout = dashboardInterval;
 
         glfwWaitEventsTimeout(waitEventsTimeout);

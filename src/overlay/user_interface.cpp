@@ -297,6 +297,20 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
             VRState::getInstance()->identifyDevice(calibration.referenceDevice.deviceId);
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+        // trackers can't vibrate, and only SteamVR itself can make them blink
+        const auto isTracker = [](const vr::TrackedDeviceIndex_t device) {
+            return device < vr::k_unMaxTrackedDeviceCount && vr::VRSystem()
+                && vr::VRSystem()->GetTrackedDeviceClass(device) == vr::TrackedDeviceClass_GenericTracker;
+        };
+        if (isTracker(calibration.targetDevice.deviceId) || isTracker(calibration.referenceDevice.deviceId))
+            ImGui::OpenPopup("identify_tracker");
+    }
+    if (ImGui::BeginPopup("identify_tracker")) {
+        ImGui::TextUnformatted("Controllers buzz, but trackers can't.");
+        ImGui::TextUnformatted("To make a tracker's light blink, open Manage Trackers in SteamVR's settings and click Identify Tracker.");
+        if (ImGui::Button("Got it"))
+            ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
     }
 
     ImGui::SameLine();
@@ -1587,6 +1601,59 @@ void page_debug(double currentTime)
     plot_sample_rotations_on_unit_sphere(calibration.m_samples);
 }
 
+// quick fixes for what the tracking fixes can cause, and which of them can't be the reason
+static void buildSelfHelpGuide(const bool open)
+{
+    struct Entry {
+        const char* problem;
+        const char* fix;
+    };
+    static constexpr Entry k_PROBLEMS[] = {
+        { "Everything is off after the headset slept", "Put on your trackers or pick up your controllers, then stand upright for a few seconds. The controllers buzz when everything was moved back. Still off? Calibrate again. If it keeps happening, turn off \"Fix the trackers after the headset sleeps\"." },
+        { "Everything is off or turned after SteamVR restarted", "Stand upright for a few seconds and wait for the buzz. If you redrew your room boundary, calibrate again. If it keeps happening, turn off \"Fix the trackers after SteamVR restarts\"." },
+        { "Trackers drift or hop while you play", "Check that \"Hold base stations still\" is on and says that it's holding your base stations. If it says that it isn't working yet, do what it says there." },
+        { "Trackers are off after a base station moved", "Calibrate again. You don't need to turn anything off." },
+        { "Trackers moved when I held my arms out", "Turn off \"Also fix them with a T-pose\", then calibrate again." },
+        { "A calibration stops after 30 seconds", "A device isn't tracking, and the message says which one. Turn it on or move it into view, then calibrate again. Your previous calibration is kept." },
+        { "Identify does nothing on a tracker", "Identify makes devices buzz, and trackers can't. To make a tracker's light blink, open Manage Trackers in SteamVR's settings and click Identify Tracker. Controllers do buzz." },
+        { "The floor is too high or too low", "Adjust the floor height in your headset's play area settings. The tracking fixes don't change it." },
+        { "The SteamVR menu opens and closes right away", "Turn off \"Index system button with a Steam Frame\". SteamVR probably fixed the button itself." },
+#if OS_WINDOWS
+        { "The mouse moves or clicks by itself in the SteamVR menu", "Turn off \"Index pointer for the desktops in the SteamVR menu\"." },
+        { "The Index pointer is missing or clicks in the wrong place", "It only works on your desktops, not on the buttons around them. If you connected or moved a monitor, restart SteamVR. If it still clicks in the wrong place, turn it off and send a debug report." },
+#endif
+        { "Something stopped working after I changed my devices", "Restart SteamVR. If your trackers are off after that, calibrate again." },
+        { "The window disappears after a few seconds", "It's in the taskbar. Turn off \"Start minimized\" to keep it open." },
+    };
+    const char* k_POPUP = "##self_help_modal";
+    if (open)
+        ImGui::OpenPopup(k_POPUP);
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(760.0f, 680.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(1.0f); // there's a lot of text behind it
+    if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove))
+        return;
+    ImGui::TextTitle("Self help guide");
+    ImGui::TextWrapped("What's going wrong? Click it to see what to do. The tracking switches are on the Tracking Fixes page, and all the others are on Other Fixes.");
+    const float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
+    if (ImGui::BeginChild("self_help_list", ImVec2(0.0f, -footer))) {
+        for (const Entry& entry : k_PROBLEMS) {
+            if (ImGui::CollapsingHeader(entry.problem))
+                ImGui::TextWrapped("%s", entry.fix);
+        }
+        ImGui::Spacing();
+        ImGui::TextHeading("Still not right?");
+        ImGui::TextWrapped("Click \"Turn everything off\" and calibrate again. It turns off the tracking fixes and the other fixes. If the problem is still there, they aren't causing it. Either way, a debug report helps to find it.");
+        ImGui::Spacing();
+        ImGui::TextHeading("Fine to leave on");
+        ImGui::TextWrapped("Everything on the Other Fixes page. It doesn't move your trackers, so turning it off won't fix your tracking.");
+    }
+    ImGui::EndChild();
+    if (ImGui::Button("Close") || ImGui::IsKeyPressed(ImGuiKey_Escape))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 static void buildDebugReportCard()
 {
     static bool s_wasWorking = false;
@@ -1604,6 +1671,8 @@ static void buildDebugReportCard()
     if (ImGui::Button(working ? "Saving..." : "Save debug report"))
         debug_report::start();
     ImGui::EndDisabled();
+    ImGui::SameLine();
+    const bool openGuide = ImGui::Button("Self help guide");
     if constexpr (sizeof(SPACECAL_FORK_ISSUES_URL) > 1) {
         ImGui::SameLine();
         if (ImGui::Button("Open GitHub"))
@@ -1618,6 +1687,7 @@ static void buildDebugReportCard()
     }
     s_wasWorking = working;
     ImGui::EndCard();
+    buildSelfHelpGuide(openGuide);
 }
 
 // asked once, as the experimental features are off by default
@@ -1635,7 +1705,7 @@ static void buildExperimentalQuestion()
         return;
     ImGui::TextTitle("Turn on the experimental features?");
     ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps or SteamVR restarts.");
-    ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the New features page.");
+    ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the Tracking Fixes page.");
     ImGui::Spacing();
     const bool yes = ImGui::Button("Turn them on");
     ImGui::SameLine();
@@ -1652,50 +1722,85 @@ static void buildExperimentalQuestion()
     ImGui::EndPopup();
 }
 
-// Everything this fork changes, each with its own switch. With all of them off it behaves like the original
-void page_extras(double currentTime)
+// shown once, after setUpIndexFixes turned them on
+static void buildIndexNotice()
+{
+    auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+    const char* k_POPUP = "##index_modal";
+    if (!pConfig->index_notice)
+        return;
+    if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup))
+        ImGui::OpenPopup(k_POPUP);
+
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextTitle("We see you're using Index controllers!");
+    ImGui::TextWrapped("We went ahead and turned on the fixes that let you use them in the SteamVR menu with your Steam Frame. Tap the system button to open the menu, then point at one of your desktops and pull the trigger to click.");
+    ImGui::TextWrapped("If they cause any problems, please turn them off on the Other Fixes page. Otherwise, enjoy!");
+    ImGui::TextWrappedDisabled("The pointer can't reach the buttons around the desktop, because the headset draws those.");
+    ImGui::Spacing();
+    const bool keep = ImGui::Button("Got it");
+    ImGui::SameLine();
+    const bool off = ImGui::Button("Turn them off");
+    if (keep || off) {
+        if (off)
+            pConfig->system_button_opens_menu = pConfig->desktop_pointer = false;
+        pConfig->index_notice = false;
+        ConfigurationManager::getInstance()->saveConfiguration();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+static int s_autoLaunchFrame = -1; // when it was last read from SteamVR. it's read again each time the page is opened
+
+// for both pages. with all of it off it behaves like the original
+static void buildTurnEverythingOff()
 {
     auto* pManager = CalibrationManager::getInstance();
     auto* pLogger = reentry::ReentryLogger::getInstance();
     auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+    if (pManager->getCalibrationCount() == 0)
+        return;
+    auto& c = pManager->getCalibration(0);
+    ImGui::BeginDisabled(c.isCalibrating());
+    if (ImGui::Button("Turn everything off")) {
+        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = false;
+        pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = pConfig->system_button_opens_menu = pConfig->desktop_pointer = false;
+        pConfig->auto_launch_set_up = pConfig->index_fixes_set_up = true;
+        if (VRState::getInstance()->isAutoLaunchEnabled())
+            VRState::getInstance()->setAutoLaunch(false);
+        s_autoLaunchFrame = -1;
+        if (pLogger) {
+            pLogger->settings.autoStart = false;
+            pLogger->saveSettings();
+            pLogger->stopRecording();
+        }
+        pManager->saveConfig();
+    }
+    ImGui::EndDisabled();
+}
+
+// What this fork adds for tracking, each with its own switch
+void page_extras(double currentTime)
+{
+    auto* pManager = CalibrationManager::getInstance();
     const ImVec4 warning(0.92f, 0.8f, 0.55f, 1.0f);
 
-    // SteamVR keeps this one, and it can also be changed there
-    static int lastFrame = -1; // read it again each time the page is opened
-    static bool canAutoLaunch = false, autoLaunch = false;
-    const int frame = ImGui::GetFrameCount();
-    const bool opened = lastFrame < 0 || lastFrame < frame - 1;
-    lastFrame = frame;
-    if (opened) {
-        canAutoLaunch = VRState::getInstance()->canAutoLaunch();
-        autoLaunch = VRState::getInstance()->isAutoLaunchEnabled();
-    }
-
     ImGui::PushFont(ImGui::fonts::pHeading, ImGui::k_TITLE_FONT_SIZE * 1.3f);
-    ImGui::TextUnformatted("New quality of life features");
+    ImGui::TextUnformatted("Tracking Fixes");
     ImGui::PopFont();
-    ImGui::TextWrapped("Everything this version adds to the original Space Calibrator. Use what works for you and leave the rest off. With all of it off, it works like the original.");
+    ImGui::TextWrapped("These keep your trackers lined up after you calibrate, so you don't need continuous calibration. They hold your base stations still, and move your trackers back after your headset sleeps or SteamVR restarts. Everything that isn't about tracking is on the Other Fixes page.");
+    ImGui::TextWrapped("Each fix has its own switch, so if one causes problems, you can turn off just that one here. \"Turn everything off\" turns off all of these and the other fixes, and then it works like the original Space Calibrator.");
 
     buildDebugReportCard();
+    buildTurnEverythingOff();
 
     if (pManager->getCalibrationCount() > 0) {
         auto& c = pManager->getCalibration(0);
         ImGui::BeginDisabled(c.isCalibrating());
-        if (ImGui::Button("Turn everything off")) {
-            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = false;
-            pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = false;
-            pConfig->auto_launch_set_up = true;
-            if (autoLaunch)
-                VRState::getInstance()->setAutoLaunch(false);
-            lastFrame = -1;
-            if (pLogger) {
-                pLogger->settings.autoStart = false;
-                pLogger->saveSettings();
-                pLogger->stopRecording();
-            }
-            pManager->saveConfig();
-        }
-
         ImGui::BeginCard("extras_tracking");
         ImGui::TextHeading("Tracking (experimental)");
         ImGui::TextWrappedDisabled("Only tested with a Steam Frame and Vive Trackers so far. If your trackers end up in the wrong place, turn these off and calibrate again.");
@@ -1712,7 +1817,7 @@ void page_extras(double currentTime)
                 ImGui::Text("Holding %d base station(s).", (int)c.stationReferences.size());
         }
 
-        bool changed = ImGui::CheckboxWithDescription("Fix the trackers after the headset sleeps", &c.realignAfterSleep, "This fixes all your trackers being in the wrong place after your headset sleeps. The headset can lose its place in the room, which moves everything by the same amount. Put it back on and stand upright for a few seconds, and your trackers move back.");
+        bool changed = ImGui::CheckboxWithDescription("Fix the trackers after the headset sleeps", &c.realignAfterSleep, "This fixes all your trackers being in the wrong place after your headset sleeps. The headset can lose its place in the room, which moves everything by the same amount. Put it back on and stand upright for a few seconds, and your trackers move back. It also works if you only use controllers with your headset, like Index controllers.");
         changed |= ImGui::CheckboxWithDescription("Fix the trackers after SteamVR restarts", &c.realignAfterRestart, "This fixes having to calibrate again every time you start SteamVR. The headset can come back with a different idea of where your room is, which leaves your trackers turned or off to the side. This compares your room boundary with last time and moves the trackers back by the same amount. Put your trackers on and stand upright for a few seconds.");
         ImGui::BeginDisabled(!c.realignAfterSleep);
         changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
@@ -1726,17 +1831,27 @@ void page_extras(double currentTime)
             } else if (c.calibrationError != CalibrationError::None) {
                 ImGui::TextWrappedColored(warning, "Not working yet: calibrate once to start it.");
             } else if (c.realigner.isStartingUp()) {
-                ImGui::TextWrapped("Comparing the room with last time. Put your trackers on and stand upright for a few seconds.");
+                ImGui::TextWrapped("Comparing the room with last time. Put your trackers on, or pick up your controllers, and stand upright for a few seconds.");
             } else {
                 switch (c.realigner.state()) {
                 case wake::State::Learning:
-                    ImGui::TextWrapped(!c.realignAfterSleep || c.realigner.hasLearnedEnough() ? "Ready." : "Learning where you wear your trackers, this takes about two minutes of standing and moving around.");
+                    if (c.realigner.gaveUp())
+                        ImGui::TextWrappedColored(warning, "Couldn't tell whether your trackers or controllers moved the last time. If they're off, calibrate again.");
+                    if (!c.realignAfterSleep || c.realigner.hasLearnedEnough())
+                        ImGui::TextWrapped("Ready.");
+                    else if (!c.realigner.room().empty())
+                        ImGui::TextWrapped(c.realignWithTPose ? "Ready. The T-pose needs Vive Trackers, and about two minutes of standing and moving around with them on." : "Ready.");
+                    else
+                        ImGui::TextWrapped("Learning where you wear your trackers, this takes about two minutes of standing and moving around.");
                     break;
                 case wake::State::Asleep:
                     ImGui::TextWrapped(c.realignAfterSleep ? "The headset is asleep." : "The headset slept, so the trackers may be off until SteamVR restarts.");
                     break;
                 case wake::State::WaitingForPose:
-                    ImGui::TextWrapped(c.realignWithTPose ? "Stand upright. If the trackers are still off, look straight ahead and hold a T-pose for two seconds." : "Stand upright for a few seconds.");
+                    if (!c.realigner.hasLearnedEnough())
+                        ImGui::TextWrapped("Stand upright for a few seconds with your controllers in your hands.");
+                    else
+                        ImGui::TextWrapped(c.realignWithTPose ? "Stand upright. If the trackers are still off, look straight ahead and hold a T-pose for two seconds." : "Stand upright for a few seconds.");
                     break;
                 case wake::State::Refining:
                     ImGui::TextWrapped("Moved the trackers back, fine-tuning while you move around.");
@@ -1746,13 +1861,47 @@ void page_extras(double currentTime)
         }
         ImGui::EndCard();
     }
+}
+
+// Everything else this fork changes, each with its own switch
+void page_fixes(double currentTime)
+{
+    auto* pLogger = reentry::ReentryLogger::getInstance();
+    auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+
+    // SteamVR keeps this one, and it can also be changed there
+    static bool canAutoLaunch = false, autoLaunch = false;
+    const int frame = ImGui::GetFrameCount();
+    const bool opened = s_autoLaunchFrame < 0 || s_autoLaunchFrame < frame - 1;
+    s_autoLaunchFrame = frame;
+    if (opened) {
+        canAutoLaunch = VRState::getInstance()->canAutoLaunch();
+        autoLaunch = VRState::getInstance()->isAutoLaunchEnabled();
+    }
+
+    ImGui::PushFont(ImGui::fonts::pHeading, ImGui::k_TITLE_FONT_SIZE * 1.3f);
+    ImGui::TextUnformatted("Other Fixes");
+    ImGui::PopFont();
+    ImGui::TextWrapped("Small fixes that make Space Calibrator and SteamVR nicer to use, such as calibrations that get stuck, Index controllers in the SteamVR menu, and how Space Calibrator starts. They don't move your trackers. What does is on the Tracking Fixes page.");
+    ImGui::TextWrapped("Each fix has its own switch, so if one causes problems, you can turn off just that one here. \"Turn everything off\" turns off all of these and the tracking fixes, and then it works like the original Space Calibrator.");
+
+    buildDebugReportCard();
+    buildTurnEverythingOff();
 
     bool changed = false;
     ImGui::BeginCard("extras_calibration");
     ImGui::TextHeading("Calibrating");
     changed |= ImGui::CheckboxWithDescription("Stop calibrations that are stuck", &pConfig->stop_stuck_calibrations, "This fixes calibrations that never finish because a device isn't tracking. It stops after 30 seconds and tells you which device is the problem. Your previous calibration is kept.");
     changed |= ImGui::CheckboxWithDescription("Progress bar fix", &pConfig->ignore_boundary_reloads, "SteamVR sometimes refreshes the room boundary partway through a calibration, and the original Space Calibrator took that as a reason to start over. With this on, it ignores the refresh and carries on.");
-    changed |= ImGui::CheckboxWithDescription("Wait for devices that turn on late", &pConfig->wait_for_late_devices, "This fixes your calibration not being used when the headset, controller or tracker turns on after Space Calibrator opens. It's applied as soon as all three are tracking, and stays saved while they're off.");
+    changed |= ImGui::CheckboxWithDescription("Wait for devices that turn on late", &pConfig->wait_for_late_devices, "This fixes your calibration not being used when the headset, controller or tracker turns on after Space Calibrator opens. It's applied as soon as the headset and any tracker are tracking, even if you calibrated with other devices, and stays saved while they're off.");
+    ImGui::EndCard();
+
+    ImGui::BeginCard("extras_headset");
+    ImGui::TextHeading("Headset fixes (experimental)");
+    changed |= ImGui::CheckboxWithDescription("Index system button with a Steam Frame", &pConfig->system_button_opens_menu, "This fixes the system button on Index controllers doing nothing when you use them with a Steam Frame. Tap it to open or close the SteamVR menu. It does nothing with other headsets. If a SteamVR update fixes the button and the menu opens and closes right away, turn this off.");
+#if OS_WINDOWS
+    changed |= ImGui::CheckboxWithDescription("Index pointer for the desktops in the SteamVR menu", &pConfig->desktop_pointer, "This fixes Index controllers not having a pointer in the SteamVR menu when you use them with a Steam Frame. Open one of your desktops in the menu, point at it and pull the trigger to click, or hold it to drag. It moves your Windows mouse. It can't reach the buttons around the desktop, because the headset draws those.");
+#endif
     ImGui::EndCard();
 
     ImGui::BeginCard("extras_app");
@@ -1760,7 +1909,7 @@ void page_extras(double currentTime)
     ImGui::BeginDisabled(!canAutoLaunch);
     if (ImGui::CheckboxWithDescription(LOCALE_GET("settings_auto_launch").c_str(), &autoLaunch, LOCALE_GET("settings_auto_launch_description").c_str())) {
         VRState::getInstance()->setAutoLaunch(autoLaunch);
-        lastFrame = -1;
+        s_autoLaunchFrame = -1;
     }
     ImGui::EndDisabled();
     changed |= ImGui::CheckboxWithDescription(LOCALE_GET("settings_start_minimized").c_str(), &pConfig->start_minimized, LOCALE_GET("settings_start_minimized_description").c_str());
@@ -2079,6 +2228,12 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .bIsAdvancedTab = false,
     },
     {
+        .szLocaleKey = "tab_page_extras",
+        .szIcon = ICON_MS_TOGGLE_ON,
+        .fnDrawTab = page_extras,
+        .bIsAdvancedTab = false,
+    },
+    {
         .szLocaleKey = "tab_page_graphs",
         .szIcon = ICON_MS_STACKED_LINE_CHART,
         .fnDrawTab = page_graphs,
@@ -2091,9 +2246,9 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .bIsAdvancedTab = false,
     }, // ICON_MS_CELL_TOWER
     {
-        .szLocaleKey = "tab_page_extras",
-        .szIcon = ICON_MS_TOGGLE_ON,
-        .fnDrawTab = page_extras,
+        .szLocaleKey = "tab_page_fixes",
+        .szIcon = ICON_MS_BUILD,
+        .fnDrawTab = page_fixes,
         .bIsAdvancedTab = false,
     },
     {
@@ -2127,7 +2282,7 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .bIsAdvancedTab = false,
     },
 };
-constexpr size_t k_TAB_INDEX_LEARN = 6; // @NOTE: hardcoded- adjust if we add more
+constexpr size_t k_TAB_INDEX_LEARN = 7; // @NOTE: hardcoded- adjust if we add more
 constexpr size_t k_SIZE_SPACECAL_UI_TABS = sizeof(g_spaceCalUiTabs) / sizeof(g_spaceCalUiTabs[0]);
 
 inline bool verticalTab(const SpaceCalibratorVerticalTab_t& tabData, bool selected, const ImVec2& size)
@@ -2357,6 +2512,9 @@ void drawInterface(bool isOverlay, double currentTime)
 
     buildVersionInfo();
     buildExperimentalQuestion();
+#if OS_WINDOWS
+    buildIndexNotice();
+#endif
     ImGui::End();
 
     // mouse cursor

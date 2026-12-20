@@ -119,6 +119,7 @@ bool VRState::init()
         ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_power_management_enabled &&
         ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_turn_on_during_startup;
 
+    m_bMenuOpen = vr::VROverlay()->IsDashboardVisible();
     m_bIsSteamVrAvailable = true;
     return true;
 }
@@ -197,8 +198,10 @@ bool VRState::updateSteamVRDevice(const vr::TrackedDeviceIndex_t deviceId)
 
     std::string szDeviceModel;
     std::string szDeviceSerial;
+    std::string szControllerType;
     err = getSteamVrPropString(deviceId, vr::Prop_ModelNumber_String, szDeviceModel);
     err = getSteamVrPropString(deviceId, vr::Prop_SerialNumber_String, szDeviceSerial);
+    err = getSteamVrPropString(deviceId, vr::Prop_ControllerType_String, szControllerType);
 
     // QUIRKS! ( a bunch of hardware lies about what it is :c )
     {
@@ -256,6 +259,7 @@ bool VRState::updateSteamVRDevice(const vr::TrackedDeviceIndex_t deviceId)
 
     m_aDevices[deviceId] = {
         .bIsConnected = isConnected,
+        .bIsIndexController = deviceClass == vr::TrackedDeviceClass_Controller && szControllerType == "knuckles",
         .dwDeviceIndex = deviceId,
         .eControllerRole = controllerRole,
         .eDeviceClass = deviceClass,
@@ -284,6 +288,8 @@ void VRState::updateVrState()
                 m_aDevices[id].bIsConnected = false;
             }
         }
+
+        m_deviceChanges++;
 
         // device props may have just become avail, attempt to retry assigning devices to handle
         for (size_t i = 0; i < CalibrationManager::getInstance()->getCalibrationCount(); i++) {
@@ -321,6 +327,12 @@ void VRState::updateVrState()
             LOG_OPENVR_INFO("Device update at index {}", vrEvent.trackedDeviceIndex);
             updateSteamVRDevice(vrEvent.trackedDeviceIndex);
             m_bStateDirty = true;
+            break;
+        case vr::EVREventType::VREvent_DashboardActivated:
+            m_bMenuOpen = true;
+            break;
+        case vr::EVREventType::VREvent_DashboardDeactivated:
+            m_bMenuOpen = false;
             break;
         case vr::EVREventType::VREvent_TrackedDeviceRoleChanged:
             LOG_OPENVR_INFO("Device role change");
@@ -481,8 +493,6 @@ void VRState::updateVrState()
 
         case vr::EVREventType::VREvent_OverlayShown:
         case vr::EVREventType::VREvent_OverlayHidden:
-        case vr::EVREventType::VREvent_DashboardActivated:
-        case vr::EVREventType::VREvent_DashboardDeactivated:
         case vr::EVREventType::VREvent_ResetDashboard:
         case vr::EVREventType::VREvent_ImageLoaded:
         case vr::EVREventType::VREvent_ShowKeyboard:

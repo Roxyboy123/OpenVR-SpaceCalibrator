@@ -1301,12 +1301,8 @@ void TrackingSystemCalibration::applyWhenTracking(const double currentTime)
     if (isActive || !isValidCalibration() || state != CalibrationState::NONE || currentTime - m_lastApplyRetryTime < 1.0)
         return;
     m_lastApplyRetryTime = currentTime;
-    if (!ConfigurationManager::getInstance()->getConfiguration()->wait_for_late_devices || !devicesAreValid())
+    if (!ConfigurationManager::getInstance()->getConfiguration()->wait_for_late_devices || !canBeApplied())
         return;
-    for (const auto* device : { &referenceDevice, &targetDevice }) {
-        if (!CalibrationManager::getInstance()->m_poses[device->deviceId].poseIsValid)
-            return;
-    }
     if (hmdIsInReferenceTrackingSystem && VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd).szTrackingSystemId != referenceDevice.trackingSystem)
         return;
     apply();
@@ -1406,28 +1402,36 @@ void TrackingSystemCalibration::resetCalibrationForDevice(const vr::TrackedDevic
     CalibrationManager::getInstance()->m_ipcClient.SetDeviceTransform(args);
 }
 
+bool TrackingSystemCalibration::canBeApplied() const
+{
+    const auto* pManager = CalibrationManager::getInstance();
+    const auto isTracking = [&](const vr::TrackedDeviceIndex_t i) {
+        return i < vr::k_unMaxTrackedDeviceCount && VRState::getInstance()->getVrDevice(i).bIsConnected && pManager->m_poses[i].poseIsValid;
+    };
+    if (isTracking(referenceDevice.deviceId) && isTracking(targetDevice.deviceId))
+        return true;
+
+    // a standard calibration is between the two tracking systems, so any of their devices will do. the ones it was made with may be put away
+    // or have an empty battery. continuous calibration is different, it always needs its own two
+    if (!ConfigurationManager::getInstance()->getConfiguration()->wait_for_late_devices || isContinuousCalibration() || targetDevice.trackingSystem.empty())
+        return false;
+    const auto hmd = VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd);
+    if (hmd.szTrackingSystemId != referenceDevice.trackingSystem || hmd.szTrackingSystemId == targetDevice.trackingSystem || !isTracking(vr::k_unTrackedDeviceIndex_Hmd))
+        return false;
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        const auto device = VRState::getInstance()->getVrDevice(i);
+        const bool isWorn = device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker || device.eDeviceClass == vr::TrackedDeviceClass_Controller; // base stations always look like they're tracking
+        if (isWorn && device.szTrackingSystemId == targetDevice.trackingSystem && isTracking(i))
+            return true;
+    }
+    return false;
+}
+
 // applies calibration to all devices under this tracking system
 void TrackingSystemCalibration::apply()
 {
-    // check if the hmd and tracker are both valid before applying a calibration. if one of them is invalid we shouldnt trust the calibration as its most likely stale anyway
-    bool calibrationDevicesAreValid = targetDevice.deviceId < vr::k_unMaxTrackedDeviceCount && referenceDevice.deviceId < vr::k_unMaxTrackedDeviceCount;
-    if (referenceDevice.deviceId < vr::k_unMaxTrackedDeviceCount) {
-        auto refPose = CalibrationManager::getInstance()->m_poses[referenceDevice.deviceId];
-        bool actuallyConnected = VRState::getInstance()->getVrDevice(referenceDevice.deviceId).bIsConnected;
-        if (!actuallyConnected || !refPose.poseIsValid) {
-            calibrationDevicesAreValid = false;
-        }
-    }
-
-    if (targetDevice.deviceId < vr::k_unMaxTrackedDeviceCount) {
-        auto targetPose = CalibrationManager::getInstance()->m_poses[targetDevice.deviceId];
-        bool actuallyConnected = VRState::getInstance()->getVrDevice(targetDevice.deviceId).bIsConnected;
-        if (!actuallyConnected || !targetPose.poseIsValid) {
-            calibrationDevicesAreValid = false;
-        }
-    }
-
-    this->isActive = ((calibrationError == CalibrationError::None) && calibrationDevicesAreValid);
+    // if what it needs isn't tracking we shouldnt trust the calibration as its most likely stale anyway
+    this->isActive = calibrationError == CalibrationError::None && canBeApplied();
 
     auto hmdDevice = VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd);
     if (this->hmdIsInReferenceTrackingSystem && hmdDevice.szTrackingSystemId != referenceDevice.trackingSystem) {
@@ -1859,6 +1863,9 @@ void CalibrationManager::updateRealignment(const double currentTime)
         case wake::Event::NotNeeded:
             what = "trackers_look_fine";
             m_realignBuzzUntil = currentTime + 0.15; // short, so it's clear that it checked
+            break;
+        case wake::Event::CannotTell:
+            what = "cannot_tell";
             break;
         case wake::Event::SlightlyOff:
             what = "slightly_off";

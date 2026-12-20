@@ -30,7 +30,9 @@ namespace {
     constexpr int k_ROOM_DISAGREE_SAMPLES = 50;
     constexpr double k_WORN_METERS = 0.35;
     constexpr double k_NEAR_BODY_METERS = 0.50; // when it doesn't know yet how they're worn
-    constexpr double k_STARTUP_GIVE_UP_SEC = 30.0;
+    constexpr double k_HAND_REACH_METERS = 0.90;
+    constexpr double k_HAND_ABOVE_HEAD_METERS = 0.70;
+    constexpr double k_ROOM_GIVE_UP_SEC = 30.0;
     constexpr double k_ROOM_HEAD_START_SEC = 6.0; // a T-pose right after waking up shouldn't beat the exact answer
 
     // T-pose. generous on purpose, nobody holds a perfect one. distances scale with the head's height
@@ -118,6 +120,13 @@ void Realigner::reset()
     options = kept;
 }
 
+void Realigner::giveUp()
+{
+    reset();
+    m_gaveUp = true;
+    m_event = Event::CannotTell;
+}
+
 void Realigner::startFrom(std::vector<Eigen::Vector3d> room)
 {
     reset();
@@ -136,6 +145,7 @@ void Realigner::onSleep()
         m_olderModels.clear();
     }
     m_state = State::Asleep;
+    m_gaveUp = false;
     m_headBackSince = NAN;
     m_recent.clear();
     m_fit = {};
@@ -424,9 +434,21 @@ std::optional<Correction> Realigner::compareRooms(const std::vector<Eigen::Vecto
 
 std::optional<bool> Realigner::looksWorn(const Snapshot& now, const Correction& c) const
 {
-    if (m_startingUp) {
-        if (now.trackers.empty())
+    // the hands can be anywhere within reach, so controllers say less than trackers do. the boundary already matches though
+    const auto inHands = [&]() -> std::optional<bool> {
+        if (!now.leftHandWithTrackers && !now.rightHandWithTrackers)
             return std::nullopt;
+        const auto held = [&](const std::optional<Eigen::Vector3d>& hand) {
+            if (!hand)
+                return true;
+            const Eigen::Vector3d p = c.apply(*hand);
+            return horizontal(p - now.head->pos) < k_HAND_REACH_METERS && p.y() > now.floor - 0.15 && p.y() < now.head->pos.y() + k_HAND_ABOVE_HEAD_METERS;
+        };
+        return held(now.leftHandWithTrackers) && held(now.rightHandWithTrackers);
+    };
+    if (m_startingUp || !hasLearnedEnough()) {
+        if (now.trackers.empty())
+            return inHands();
         // one of them can be off or lying around
         const auto worn = std::count_if(now.trackers.begin(), now.trackers.end(), [&](const auto& t) {
             const Eigen::Vector3d p = c.apply(t.second.pos);
@@ -446,8 +468,11 @@ std::optional<bool> Realigner::looksWorn(const Snapshot& now, const Correction& 
         best = &it->second;
         miss = (c.apply(pose.pos) - (now.head->pos + turned(*yaw) * best->offset)).norm();
     }
-    if (!best)
-        return std::nullopt;
+    if (!best) {
+        // the trackers it knows are off. controllers lying around don't make the boundary wrong
+        const auto held = inHands();
+        return held && *held ? held : std::nullopt;
+    }
     return miss < k_WORN_METERS;
 }
 
@@ -471,7 +496,7 @@ std::optional<Correction> Realigner::updateRoom(const Snapshot& now)
     const auto worn = looksWorn(now, *c);
     if (!worn)
         return std::nullopt;
-    if (m_startingUp)
+    if (m_startingUp || !hasLearnedEnough())
         m_roomAgrees = *worn ? m_roomAgrees + 1 : 0; // maybe nobody is wearing them yet
     else
         (*worn ? m_roomAgrees : m_roomDisagrees)++;
@@ -585,9 +610,8 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
             m_headBackSince = now.time;
         if (now.time - m_headBackSince < k_HEAD_BACK_SEC)
             return std::nullopt;
-        if (!hasLearnedEnough() && !m_startingUp) {
-            // nothing to compare with
-            reset();
+        if (!hasLearnedEnough() && !m_startingUp && m_room.empty()) {
+            giveUp(); // nothing to compare with
             return std::nullopt;
         }
         m_state = State::WaitingForPose;
@@ -605,15 +629,15 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
             return c;
         if (m_state != State::WaitingForPose)
             return std::nullopt;
-        if (m_startingUp) {
+        if (m_startingUp || !hasLearnedEnough()) {
             // SteamVR and the app can start long before the trackers are on and worn, so there's no limit on that.
             // only a different boundary ends it: carry on with the calibration as it is
             if (now.room.empty() || m_roomMove)
                 m_roomUnknownSince = NAN;
             else if (std::isnan(m_roomUnknownSince))
                 m_roomUnknownSince = now.time;
-            else if (now.time - m_roomUnknownSince > k_STARTUP_GIVE_UP_SEC)
-                reset();
+            else if (now.time - m_roomUnknownSince > k_ROOM_GIVE_UP_SEC)
+                giveUp();
             return std::nullopt;
         }
         if (m_roomMove && now.time - m_roomMoveSince < k_ROOM_HEAD_START_SEC && m_roomDisagrees < k_ROOM_DISAGREE_SAMPLES)

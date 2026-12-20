@@ -4,6 +4,7 @@
 #include "latency_estimator.h"
 #include <Eigen/Geometry>
 #include <chrono>
+#include <mutex>
 #include <openvr_driver.h>
 
 namespace spacecal {
@@ -37,6 +38,8 @@ public:
     void LeaveStandby() override;
 
     bool HandleDevicePoseUpdated(vr::TrackedDeviceIndex_t unWhichDevice, vr::DriverPose_t& newPose);
+    void HandleSystemButtonTap(vr::PropertyContainerHandle_t controller);
+    void HandleTrigger(vr::PropertyContainerHandle_t controller, bool held);
     void ResetCalibration();
     void RequestVirtualDesktopProps();
     void SetAlignmentSpeedParams(ipc::protocol::Command_SetAlignmentSpeedParams_t& params);
@@ -75,6 +78,8 @@ private:
     DeviceCalibration_t m_cachedCalibrations[vr::k_unMaxTrackedDeviceCount] = {}; // cache of calibrations for relative calibration
     vr::DriverPose_t m_poses[vr::k_unMaxTrackedDeviceCount] = {}; // raw poses
     LatencyEstimator m_latencyEstimator;
+    std::mutex m_systemButtonMutex;
+    ipc::protocol::SharedData_SystemButton m_systemButton = {};
     friend class ipc::Server;
 };
 }

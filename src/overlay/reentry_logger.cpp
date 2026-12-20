@@ -760,7 +760,7 @@ void ReentryLogger::tick(double currentTime)
 void ReentryLogger::drawPage(double currentTime)
 {
     ImGui::TextTitle("Re-entry logger (for debugging only)");
-    ImGui::TextWrapped("This only helps track down problems, so it's safe to turn off. None of the fixes on the New features page depend on it. It's also fine to leave on: on the 16-core PC it was tested on, all of Space Calibrator used under 1%% of the processor while recording.");
+    ImGui::TextWrapped("This only helps track down problems, so it's safe to turn off. None of the fixes on the Tracking Fixes page depend on it. It's also fine to leave on: on the 16-core PC it was tested on, all of Space Calibrator used under 1%% of the processor while recording.");
     if (ImGui::Checkbox("Toggle debugging", &settings.autoStart)) {
         onDebuggingToggled(currentTime);
     }

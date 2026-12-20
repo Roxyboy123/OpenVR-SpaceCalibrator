@@ -64,3 +64,13 @@ add_executable(RecordingCleanupTest
 set_target_properties(RecordingCleanupTest PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
 target_include_directories(RecordingCleanupTest PRIVATE ${CMAKE_SOURCE_DIR}/src/overlay)
 add_test(NAME RecordingCleanupTest COMMAND RecordingCleanupTest)
+
+add_executable(SystemButtonTest ${CMAKE_SOURCE_DIR}/tests/system_button_test.cpp)
+set_target_properties(SystemButtonTest PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(SystemButtonTest PRIVATE ${CMAKE_SOURCE_DIR}/src/common)
+add_test(NAME SystemButtonTest COMMAND SystemButtonTest)
+
+add_executable(PointerClickTest ${CMAKE_SOURCE_DIR}/tests/pointer_click_test.cpp)
+set_target_properties(PointerClickTest PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(PointerClickTest PRIVATE ${CMAKE_SOURCE_DIR}/src/overlay)
+add_test(NAME PointerClickTest COMMAND PointerClickTest)

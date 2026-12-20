@@ -198,7 +198,8 @@ try {
     Wait-Closed
 
     $program = Read-Binary "$InstallDir\$exeName"
-    $isFork = $program.Contains('New quality of life features')
+    # every public version has its version number in it, and the original's doesn't end in a number. The sentence is for older builds
+    $isFork = [bool](Get-ForkVersion $program) -or $program.Contains('New quality of life features')
     $had = if ($isFork) { Get-ForkVersion $program } else { 'the original' }
     Write-Log "Installed now: $(if ($had) { $had } else { 'the fork, unknown version' })"
     if (-not $isFork -and (Read-Binary "$InstallDir\$driverName").Contains('SpaceCalibratorNova_StationHold')) {
