@@ -1,0 +1,56 @@
+SPACE CALIBRATOR - AUTO CALIBRATION FORK
+========================================
+
+You need Space Calibrator installed from Steam first.
+
+
+THE EASY WAY
+------------
+1. Close SteamVR and Space Calibrator.
+2. Extract the whole zip, if you haven't yet (right-click it > Extract All).
+3. Double-click "INSTALL - double-click me".
+4. Start SteamVR, open Space Calibrator and calibrate once.
+
+It finds Space Calibrator by itself and backs up the original first.
+If Windows shows a warning, it's because the file isn't signed.
+Click "More info", then "Run anyway".
+
+To go back, close SteamVR and Space Calibrator, then double-click
+"UNDO - go back to the original".
+
+
+BY HAND
+-------
+1. Close SteamVR and Space Calibrator.
+2. In Steam, right-click Space Calibrator > Manage > Browse local files.
+   This opens a folder called 01spacecalibrator.
+3. BACK UP: copy that whole folder to your Documents.
+4. Open the 01spacecalibrator folder that came with this file.
+   Select everything INSIDE it and copy it.
+5. Paste it into the folder Steam opened.
+   Choose "Replace the files in the destination".
+6. Start SteamVR, open Space Calibrator and calibrate once.
+
+If it went right, there's an "assets" folder next to SpaceCalibrator.exe.
+
+If you've used the Space Calibrator 2.0 beta, also back up its settings
+before step 4. They're in the folder %APPDATA%\space-calibrator
+
+
+GOING BACK BY HAND
+------------------
+1. Close SteamVR and Space Calibrator.
+2. Delete everything inside Steam's 01spacecalibrator folder.
+3. Copy everything from your backup into it.
+
+No backup? Do step 2, then in Steam right-click Space Calibrator >
+Properties > Installed Files, and verify the files.
+Steam downloads the original again.
+
+"UNDO - go back to the original" only works if you used INSTALL,
+because it needs the backup that INSTALL makes.
+
+
+NEED HELP?
+----------
+https://github.com/Roxyboy123/OpenVR-SpaceCalibrator

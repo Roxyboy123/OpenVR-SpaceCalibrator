@@ -9,6 +9,60 @@ The usual fix is continuous calibration, which needs an extra tracker mounted on
 > [!IMPORTANT]
 > This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s and two base stations. They are off until you turn them on. Reports from other setups are very welcome.
 
+## How to install
+
+**[Download SpaceCalibrator-2.0.2-beta-1.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-1/SpaceCalibrator-2.0.2-beta-1.zip)**
+
+You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
+
+1. Close SteamVR and Space Calibrator.
+2. Right-click the zip you downloaded and choose **Extract All**.
+3. In the extracted folder, double-click **INSTALL - double-click me**.
+4. Start SteamVR, open Space Calibrator and calibrate once.
+
+It finds Space Calibrator by itself, on any drive, and backs up the original first. If it can't find it, it asks you to choose the folder.
+
+If Windows shows a warning, it's because the file isn't signed. Click **More info**, then **Run anyway**. It's a short script, and you can [read it here](install/switch/switch.ps1) first.
+
+**To go back,** close SteamVR and Space Calibrator, then double-click **UNDO - go back to the original** in the same folder.
+
+### Installing by hand
+
+1. Close SteamVR and Space Calibrator.
+2. In Steam, right-click Space Calibrator and choose **Manage > Browse local files**. This opens a folder called `01spacecalibrator`.
+3. **Back up:** copy that whole folder to your Documents.
+4. In the extracted download, open the folder that's also called `01spacecalibrator`. Select everything **inside** it and copy it.
+5. Paste it into the folder Steam opened, and choose **Replace the files in the destination**.
+6. Start SteamVR, open Space Calibrator and calibrate once.
+
+If it went right, there's an `assets` folder next to `SpaceCalibrator.exe`.
+
+If you've used the Space Calibrator 2.0 beta, also copy the folder `%APPDATA%\space-calibrator` before you replace anything. That's where its settings are.
+
+### Going back by hand
+
+1. Close SteamVR and Space Calibrator.
+2. Delete everything inside Steam's `01spacecalibrator` folder.
+3. Copy everything from your backup into it. If you copied your `space-calibrator` settings folder, put that back too.
+
+**No backup?** Do step 2, then right-click Space Calibrator in Steam, choose **Properties > Installed Files**, and verify the files. Steam downloads the original again.
+
+The **UNDO** file only works if you used **INSTALL**, because it needs the backup that **INSTALL** makes in `Documents\Space Calibrator backup`.
+
+### If something isn't right
+
+- **It doesn't show up in SteamVR:** open SteamVR's **Settings > Startup / Shutdown > Manage add-ons** and make sure it's on.
+- **The New features page disappeared:** Steam can put the original files back when it updates Space Calibrator. Install this again. Your settings are kept.
+- **There's no INSTALL file in your download:** you probably got one of GitHub's "Source code" files. Use the download link above.
+
+## What you need
+
+- 64-bit Windows 10 or 11. The original also supports Linux, but this fork hasn't been tested on it.
+- SteamVR. The normal version is fine (tested with 2.19.7), and you don't need the SteamVR beta.
+- Space Calibrator installed from Steam. The normal version (1.5.1) is fine, and you don't need to switch to its beta.
+- The [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- Base station trackers, and a headset that uses a different tracking system.
+
 ## What it adds
 
 Every feature below has its own switch on the **New features** page. Use what works for you and leave the rest off.
@@ -45,58 +99,6 @@ Space Calibrator records how your devices move, so tracking problems can be foun
 Everything from the original is still here, including continuous calibration. It can't run at the same time as the tracking features, so turn those off if you want to use it.
 
 With every switch off, this works like the original 2.0.2 beta. The one change without a switch is on the Base Stations page: there's a Check Again button to search for a Bluetooth adapter again.
-
-## What you need
-
-- 64-bit Windows 10 or 11. The original also supports Linux, but this fork hasn't been tested on it.
-- SteamVR. The normal version is fine (tested with 2.19.7), and you don't need the SteamVR beta.
-- Space Calibrator installed from Steam. The normal version (1.5.1) is fine, and you don't need to switch to its beta.
-- The [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- Base station trackers, and a headset that uses a different tracking system.
-
-## Switching from regular Space Calibrator
-
-This replaces the files in your Steam copy of Space Calibrator. The installer makes a backup first, so you can go back at any time.
-
-1. Close SteamVR and Space Calibrator.
-2. Download the zip from the [latest release](../../releases), then right-click it and choose **Extract All**.
-3. In the extracted folder, double-click **Install**. It finds Space Calibrator by itself, on any drive. If it can't, it asks you to choose the folder.
-4. Start SteamVR and open Space Calibrator. Choose whether to turn on the experimental features.
-5. Calibrate once, the normal way. The tracking features start working after that.
-
-Windows may warn you about the file, because it was downloaded and isn't signed. If you want to see what it does first, it's a short script that you can read [here](install/switch/switch.ps1).
-
-If Space Calibrator doesn't show up in SteamVR, open SteamVR's **Settings > Startup / Shutdown > Manage add-ons** and make sure it's on.
-
-**After a Steam update:** Steam can put the original files back when it updates Space Calibrator. If the New features page disappears, run **Install** again. Your settings are kept.
-
-## Going back to the original
-
-1. Close SteamVR and Space Calibrator.
-2. Double-click **Restore original** in the same folder.
-
-This puts back the files and settings from your backup, which is kept in `Documents\Space Calibrator backup`.
-
-<details>
-<summary><b>Doing it by hand instead</b></summary>
-
-**To switch**
-
-1. Close SteamVR and Space Calibrator.
-2. In Steam, right-click Space Calibrator and choose **Manage > Browse local files**. This opens a folder called `01spacecalibrator`.
-3. Copy that whole folder somewhere safe, such as your Documents.
-4. If you've used the Space Calibrator 2.0 beta, also copy the folder `%APPDATA%\space-calibrator`. That's where its settings are.
-5. Open the `01spacecalibrator` folder from the download, and copy everything in it into the folder Steam opened. Choose **Replace the files in the destination**.
-
-**To go back**
-
-1. Close SteamVR and Space Calibrator.
-2. Delete everything inside Steam's `01spacecalibrator` folder, then copy your backup into it.
-3. If you copied your `space-calibrator` settings folder, put that back too.
-
-**Without a backup:** delete everything inside Steam's `01spacecalibrator` folder. Then right-click Space Calibrator in Steam, choose **Properties > Installed Files**, and verify the files. Steam downloads the original again.
-
-</details>
 
 ## Calibrating
 

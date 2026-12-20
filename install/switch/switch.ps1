@@ -1,5 +1,5 @@
 # Switches the Steam copy of Space Calibrator to this fork, or back to the original.
-# Run it with "Install.cmd" or "Restore original.cmd".
+# Run it with "INSTALL - double-click me.cmd" or "UNDO - go back to the original.cmd".
 param(
     [Parameter(Mandatory = $true)][ValidateSet('Fork', 'Original')][string]$To,
     # These are found automatically. They can be set for testing or unusual setups
@@ -103,14 +103,14 @@ try {
     $isFork = Test-Contains "$InstallDir\$exeName" 'New quality of life features'
     if (-not $isFork -and (Test-Contains "$InstallDir\bin\win64\driver_01spacecalibrator.dll" 'SpaceCalibratorNova_StationHold')) {
         # a Steam update can replace the app and leave the fork's driver. That mix doesn't work and isn't worth backing up
-        throw 'Steam has put back only some of the original files. In Steam, right-click Space Calibrator, choose Properties > Installed Files, and verify the files. After that you have the original. To use the fork, run Install again.'
+        throw 'Steam has put back only some of the original files. In Steam, right-click Space Calibrator, choose Properties > Installed Files, and verify the files. After that you have the original. To use the fork, run INSTALL again.'
     }
     # "complete.txt" is written last, so a backup that was interrupted is never used
     $backup = Get-ChildItem -LiteralPath $BackupRoot -Directory -ErrorAction SilentlyContinue |
         Where-Object { Test-Path -LiteralPath "$($_.FullName)\complete.txt" } | Sort-Object Name | Select-Object -Last 1 -ExpandProperty FullName
 
     if ($To -eq 'Fork') {
-        if (-not (Test-Path -LiteralPath "$Package\$exeName")) { throw "The new files are missing. Extract the whole zip first, then run Install from the extracted folder." }
+        if (-not (Test-Path -LiteralPath "$Package\$exeName")) { throw "The new files are missing. Extract the whole zip first, then run INSTALL from the extracted folder." }
         $files = @(Get-Files $Package)
         if (-not $isFork) {
             $backup = Join-Path $BackupRoot (Get-Date -Format 'yyyy-MM-dd_HH-mm-ss')
@@ -118,7 +118,7 @@ try {
             Copy-Checked $InstallDir "$backup\01spacecalibrator" @(Get-Files $InstallDir)
             if (Test-Path -LiteralPath $ConfigFile) { Copy-Item -LiteralPath $ConfigFile -Destination "$backup\config.json" }
             [IO.File]::WriteAllLines("$backup\fork-files.txt", [string[]]$files)
-            [IO.File]::WriteAllText("$backup\complete.txt", 'This backup is complete. "Restore original" uses the newest one.')
+            [IO.File]::WriteAllText("$backup\complete.txt", 'This backup is complete. UNDO uses the newest one.')
         }
         elseif ($backup) {
             # a newer version of the fork can have more files
@@ -132,12 +132,12 @@ try {
         }
         catch {
             $problem = $_.Exception.Message
-            if ($isFork) { throw "$problem The update didn't finish. Run Install again before starting SteamVR." }
-            try { Restore-Original $backup } catch { throw "$problem Putting the original back didn't work either. Run Restore original before starting SteamVR." }
+            if ($isFork) { throw "$problem The update didn't finish. Run INSTALL again before starting SteamVR." }
+            try { Restore-Original $backup } catch { throw "$problem Putting the original back didn't work either. Run UNDO before starting SteamVR." }
             throw "$problem The original was put back."
         }
         Write-Host "`nDone. The fork is installed. Start SteamVR, open Space Calibrator and calibrate once." -ForegroundColor Green
-        if (-not $isFork) { Write-Host 'To go back, run "Restore original".' }
+        if (-not $isFork) { Write-Host 'To go back, double-click "UNDO - go back to the original".' }
         $runtime = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64' -ErrorAction SilentlyContinue
         if (-not $runtime -or $runtime.Installed -ne 1) {
             Write-Host "`nYou also need the Visual C++ Redistributable: https://aka.ms/vs/17/release/vc_redist.x64.exe" -ForegroundColor Yellow
@@ -152,7 +152,7 @@ try {
             throw "There's no backup in $BackupRoot. To get the original back, right-click Space Calibrator in Steam, choose Properties > Installed Files, and verify the files."
         }
         Write-Host "Putting back the original from $backup"
-        try { Restore-Original $backup } catch { throw "$($_.Exception.Message) The restore didn't finish. Run Restore original again before starting SteamVR." }
+        try { Restore-Original $backup } catch { throw "$($_.Exception.Message) The restore didn't finish. Run UNDO again before starting SteamVR." }
         if (Test-Path -LiteralPath "$backup\config.json") {
             if (Test-Path -LiteralPath $ConfigFile) { Copy-Item -LiteralPath $ConfigFile -Destination "$backup\config-from-fork.json" -Force }
             New-Item -ItemType Directory -Force (Split-Path -Parent $ConfigFile) | Out-Null
