@@ -857,9 +857,45 @@ void page_calibration(double currentTime)
                 ImGui::EndCard();
             }
 
-            if (calibration.state == CalibrationState::NONE && calibration.stopReason != CalibrationStopReason::None) {
+            if (calibration.state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD || calibration.state == CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS) {
+                ImGui::BeginCard("auto_detecting");
+                ImGui::TextWrapped("%s", LOCALE_GET("auto_detect_running").c_str());
+                ImGui::EndCard();
+            }
+
+            if ((calibration.state == CalibrationState::NONE || calibration.state == CalibrationState::CONTINUOUS_IDLE) && calibration.stopReason != CalibrationStopReason::None) {
                 ImGui::BeginCardDanger("calibration_stopped");
-                ImGui::TextWrapped("%s", LOCALE_GET(calibration.stopReason == CalibrationStopReason::TargetNotTracking ? "calibration_stopped_target_not_tracking" : "calibration_stopped_reference_not_tracking").c_str());
+                const char* szReason = "";
+                bool bFailed = true; // as opposed to stopped early
+                switch (calibration.stopReason) {
+                case CalibrationStopReason::TargetNotTracking:
+                    szReason = "calibration_stopped_target_not_tracking";
+                    bFailed = false;
+                    break;
+                case CalibrationStopReason::ReferenceNotTracking:
+                    szReason = "calibration_stopped_reference_not_tracking";
+                    bFailed = false;
+                    break;
+                case CalibrationStopReason::TargetNotMoving:
+                    szReason = "calibration_failed_target_not_moving";
+                    break;
+                case CalibrationStopReason::ReferenceNotMoving:
+                    szReason = "calibration_failed_reference_not_moving";
+                    break;
+                case CalibrationStopReason::NotMovingTogether:
+                    szReason = "calibration_failed_not_together";
+                    break;
+                case CalibrationStopReason::NothingDetected:
+                    szReason = "auto_detect_failed";
+                    bFailed = false;
+                    break;
+                default:
+                    szReason = "calibration_failed_not_enough_turning";
+                    break;
+                }
+                ImGui::TextWrapped("%s", LOCALE_GET(szReason).c_str());
+                if (bFailed && calibration.isValidCalibration())
+                    ImGui::TextWrapped("%s", LOCALE_GET("calibration_failed_kept_previous").c_str());
                 ImGui::EndCardDanger();
             }
 
@@ -1679,7 +1715,7 @@ void page_extras(double currentTime)
         bool changed = ImGui::CheckboxWithDescription("Fix the trackers after the headset sleeps", &c.realignAfterSleep, "This fixes all your trackers being in the wrong place after your headset sleeps. The headset can lose its place in the room, which moves everything by the same amount. Put it back on and stand upright for a few seconds, and your trackers move back.");
         changed |= ImGui::CheckboxWithDescription("Fix the trackers after SteamVR restarts", &c.realignAfterRestart, "This fixes having to calibrate again every time you start SteamVR. The headset can come back with a different idea of where your room is, which leaves your trackers turned or off to the side. This compares your room boundary with last time and moves the trackers back by the same amount. Put your trackers on and stand upright for a few seconds.");
         ImGui::BeginDisabled(!c.realignAfterSleep);
-        changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
+        changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
         ImGui::EndDisabled();
         if (changed)
             pManager->saveConfig();
@@ -1700,7 +1736,7 @@ void page_extras(double currentTime)
                     ImGui::TextWrapped(c.realignAfterSleep ? "The headset is asleep." : "The headset slept, so the trackers may be off until SteamVR restarts.");
                     break;
                 case wake::State::WaitingForPose:
-                    ImGui::TextWrapped(c.realignWithTPose ? "Stand upright. If the trackers are still off, hold a T-pose for two seconds." : "Stand upright for a few seconds.");
+                    ImGui::TextWrapped(c.realignWithTPose ? "Stand upright. If the trackers are still off, look straight ahead and hold a T-pose for two seconds." : "Stand upright for a few seconds.");
                     break;
                 case wake::State::Refining:
                     ImGui::TextWrapped("Moved the trackers back, fine-tuning while you move around.");

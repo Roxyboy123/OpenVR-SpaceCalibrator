@@ -38,6 +38,19 @@ if (MSVC)
 endif()
 add_test(NAME WakeRealignTest COMMAND WakeRealignTest)
 
+add_executable(DeviceMatchTest
+    ${CMAKE_SOURCE_DIR}/tests/device_match_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/overlay/device_match.cpp)
+set_target_properties(DeviceMatchTest PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(DeviceMatchTest
+    PRIVATE ${CMAKE_SOURCE_DIR}/src/overlay
+    PRIVATE ${CMAKE_SOURCE_DIR}/vendor/eigen)
+target_compile_definitions(DeviceMatchTest PRIVATE EIGEN_HAS_STD_RESULT_OF=0)
+if (MSVC)
+    target_compile_definitions(DeviceMatchTest PRIVATE _USE_MATH_DEFINES NOMINMAX)
+endif()
+add_test(NAME DeviceMatchTest COMMAND DeviceMatchTest)
+
 add_executable(DebugReportTest
     ${CMAKE_SOURCE_DIR}/tests/debug_report_test.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/debug_report_files.cpp)

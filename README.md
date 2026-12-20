@@ -1,6 +1,6 @@
 # Space Calibrator Nova: Auto Calibration fork
 
-**Version 2.0.2-beta-1**, built on Space Calibrator Nova 2.0.2-beta
+**Version 2.0.2-beta-2**, built on Space Calibrator Nova 2.0.2-beta
 
 Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
@@ -11,7 +11,7 @@ The usual fix is continuous calibration, which needs an extra tracker mounted on
 
 ## How to install
 
-**[Download SpaceCalibrator-2.0.2-beta-1.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-1/SpaceCalibrator-2.0.2-beta-1.zip)**
+**[Download SpaceCalibrator-2.0.2-beta-2.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-2/SpaceCalibrator-2.0.2-beta-2.zip)**
 
 You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
 
@@ -23,6 +23,8 @@ You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first
 It finds Space Calibrator by itself, on any drive, and backs up the original first. If it can't find it, it asks you to choose the folder.
 
 If Windows shows a warning, it's because the file isn't signed. Click **More info**, then **Run anyway**. It's a short script, and you can [read it here](install/switch/switch.ps1) first.
+
+**Updating from an older version of this fork** works the same way, and your settings and calibration are kept.
 
 **To go back,** close SteamVR and Space Calibrator, then double-click **UNDO - go back to the original** in the same folder.
 
@@ -74,11 +76,11 @@ Every feature below has its own switch on the **New features** page. Use what wo
 | **Hold base stations still** | Trackers that drift or hop while you play, because SteamVR keeps changing its mind about where your base stations are. |
 | **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. |
 | **Fix the trackers after SteamVR restarts** | Having to calibrate again every time you start SteamVR. |
-| **Also fix them with a T-pose** | Trackers that are still off after a sleep. Hold a T-pose for two seconds to line them up with your body. |
+| **Also fix them with a T-pose** | Trackers that are still off after a sleep. Look straight ahead and hold a T-pose for two seconds to line them up with your body. This also works with base station controllers, like Index controllers. |
 
 The first time you open it, it asks whether you want to turn these on.
 
-The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up in SteamVR.
+The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up. Some headsets don't share theirs with SteamVR. The sleep fix can use the T-pose instead, but the restart fix can't.
 
 ### Calibration and startup (on by default)
 
@@ -98,13 +100,19 @@ Space Calibrator records how your devices move, so tracking problems can be foun
 
 Everything from the original is still here, including continuous calibration. It can't run at the same time as the tracking features, so turn those off if you want to use it.
 
-With every switch off, this works like the original 2.0.2 beta. The one change without a switch is on the Base Stations page: there's a Check Again button to search for a Bluetooth adapter again.
+With every switch off, this works like the original 2.0.2 beta. These changes don't have a switch:
+
+- A calibration that fails no longer replaces the one you had, and it tells you what went wrong.
+- **Auto-detect devices** finds the two devices you're holding together by how they turn, and tells you if it can't.
+- The Base Stations page has a **Check Again** button to search for a Bluetooth adapter again.
 
 ## Calibrating
 
 1. Open Space Calibrator from the SteamVR dashboard.
-2. On the left, choose the controller you'll hold. On the right, choose the tracker you'll hold against it.
+2. On the left, choose the controller you'll hold. On the right, choose the tracker you'll hold against it. Or press **Auto-detect devices**, then hold the two together and keep turning them until they're selected.
 3. Hold the two firmly together, press **Standard Calibration**, and move them around until it finishes.
+
+You only need to do this with one tracker. The others follow it, and so do base station controllers.
 
 Calibrate again if you move a base station.
 

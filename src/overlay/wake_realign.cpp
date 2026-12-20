@@ -21,6 +21,7 @@ namespace {
     constexpr double k_HEAD_BACK_SEC = 2.0; // the headset can wake and doze off again
 
     // comparing room boundaries
+    constexpr double k_ROOM_MIN_SIZE_METERS = 0.3;
     constexpr double k_ROOM_MAX_MISFIT_METERS = 0.02;
     constexpr double k_ROOM_SETTLE_SEC = 1.0;
     constexpr double k_ROOM_SAME_METERS = 0.005;
@@ -40,6 +41,7 @@ namespace {
     constexpr double k_POSE_HAND_ABOVE_HEAD = 0.10;
     constexpr double k_POSE_MAX_OFF_CENTER = 0.22;
     constexpr double k_POSE_MAX_HEAD_TURN = 30.0 * k_DEG;
+    constexpr double k_POSE_CHECK_SEC = 5.0; // of movement before it, to notice a head that's turned to the side
     constexpr double k_POSE_HEAD_SWAY_METERS = 0.10;
     constexpr double k_POSE_HAND_SWAY_METERS = 0.20;
 
@@ -104,6 +106,11 @@ namespace {
     }
 }
 
+bool hasSize(const std::vector<Eigen::Vector3d>& room)
+{
+    return std::any_of(room.begin(), room.end(), [&](const auto& corner) { return horizontal(corner - room.front()) > k_ROOM_MIN_SIZE_METERS; });
+}
+
 void Realigner::reset()
 {
     const Options kept = options;
@@ -114,7 +121,7 @@ void Realigner::reset()
 void Realigner::startFrom(std::vector<Eigen::Vector3d> room)
 {
     reset();
-    if (room.size() < 3)
+    if (room.size() < 3 || !hasSize(room))
         return;
     m_room = std::move(room);
     m_startingUp = true;
@@ -197,7 +204,7 @@ void Realigner::learn(const Snapshot& now)
     }
 }
 
-bool Realigner::isTPose(const Snapshot& s) const
+bool Realigner::isTPose(const Snapshot& s, const bool handsAreOff) const
 {
     if (!s.head || !s.leftHand || !s.rightHand)
         return false;
@@ -207,14 +214,16 @@ bool Realigner::isTPose(const Snapshot& s) const
     // the height is clamped so a floor that's badly off can't make this impossible
     const double height = std::clamp(s.head->pos.y() - s.floor, 1.0, 2.0);
     const Eigen::Vector3d across = *s.rightHand - *s.leftHand;
-    const double left = s.leftHand->y() - s.head->pos.y();
-    const double right = s.rightHand->y() - s.head->pos.y();
+    const double up = handsAreOff ? m_floorMoved : 0.0;
+    const double left = s.leftHand->y() + up - s.head->pos.y();
+    const double right = s.rightHand->y() + up - s.head->pos.y();
     return horizontal(across) > k_POSE_MIN_SPAN * height
         && std::abs(across.y()) < k_POSE_MAX_HAND_DIFFERENCE * height
         && std::min(left, right) > -k_POSE_HAND_BELOW_HEAD * height
         && std::max(left, right) < k_POSE_HAND_ABOVE_HEAD * height
-        && horizontal(0.5 * (*s.leftHand + *s.rightHand) - s.head->pos) < k_POSE_MAX_OFF_CENTER * height
-        && std::abs(wrap(yawOf(across) - *yaw)) < k_POSE_MAX_HEAD_TURN;
+        && (handsAreOff
+            || (horizontal(0.5 * (*s.leftHand + *s.rightHand) - s.head->pos) < k_POSE_MAX_OFF_CENTER * height
+                && std::abs(wrap(yawOf(across) - *yaw)) < k_POSE_MAX_HEAD_TURN));
 }
 
 bool Realigner::isHeldStill() const
@@ -313,7 +322,9 @@ Eigen::Vector3d Realigner::trackerCenter(const Snapshot& now) const
 
 std::optional<Correction> Realigner::solveTPose() const
 {
-    const auto bodyYaw = [](const Snapshot& s) {
+    const auto bodyYaw = [this](const Snapshot& s) {
+        if (m_recentHandsAreOff)
+            return *headYaw(*s.head);
         // the arms and the head each give the direction, neither exactly. the arms are better at it
         const double head = *headYaw(*s.head);
         return head + 0.75 * wrap(yawOf(*s.rightHand - *s.leftHand) - head);
@@ -372,6 +383,14 @@ std::optional<Correction> Realigner::solveTPose() const
             continue;
         const Eigen::Vector3d expected = last.head->pos + turned(bodyYaw(last)) * it->second.offset;
         if ((result->apply(pose.pos) - expected).norm() > k_MAX_MISFIT_METERS)
+            return std::nullopt;
+    }
+    if (m_recentHandsAreOff) {
+        // now it can tell where the hands really are
+        Snapshot moved = last;
+        moved.leftHand = result->apply(*last.leftHand);
+        moved.rightHand = result->apply(*last.rightHand);
+        if (!isTPose(moved, false))
             return std::nullopt;
     }
     return result;
@@ -617,11 +636,25 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
             }
         }
 
-        if (!options.tPose || now.trackers.empty() || !isTPose(now)) {
+        if (!options.tPose || now.trackers.empty()) {
             m_recent.clear();
             return std::nullopt;
         }
-        m_recent.push_back(now);
+        // the headset's own controllers say more, but they can be lying around while others are held
+        Snapshot pose = now;
+        const bool handsAreOff = !isTPose(now, false);
+        if (handsAreOff) {
+            pose.leftHand = now.leftHandWithTrackers;
+            pose.rightHand = now.rightHandWithTrackers;
+        }
+        if (handsAreOff != m_recentHandsAreOff)
+            m_recent.clear();
+        m_recentHandsAreOff = handsAreOff;
+        if (handsAreOff && !isTPose(pose, true)) {
+            m_recent.clear();
+            return std::nullopt;
+        }
+        m_recent.push_back(pose);
         while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_POSE_HOLD_SEC)
             m_recent.pop_front();
         if (!isHeldStill())
@@ -629,6 +662,12 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
         const auto c = solveTPose();
         if (!c)
             return std::nullopt;
+        if (m_recentHandsAreOff && m_fit.lastTime - m_fit.firstTime >= k_POSE_CHECK_SEC) {
+            // these hands can't tell that the head is turned to the side, but on average people look ahead
+            const auto average = solve(m_fit);
+            if (average && std::abs(wrap(average->turn - c->turn)) > k_POSE_MAX_HEAD_TURN)
+                return std::nullopt;
+        }
         m_recent.clear();
         const Eigen::Vector3d center = trackerCenter(now);
         const Eigen::Vector3d moved = c->apply(center) - center;

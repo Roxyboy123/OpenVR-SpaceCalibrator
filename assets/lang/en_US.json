@@ -46,6 +46,13 @@
 
   "calibration_stopped_target_not_tracking": "Calibration stopped because the target device isn't tracking. If it's a tracker, check that your Base Stations are on, then start again.",
   "calibration_stopped_reference_not_tracking": "Calibration stopped because the reference device isn't tracking. Make sure it's on and tracking, then start again.",
+  "calibration_failed_target_not_moving": "Calibration failed because the target device was barely moving. Make sure it's the one you're holding against the reference device, or use \"Auto-detect devices\". You only need to calibrate one tracker, the others follow it.",
+  "calibration_failed_reference_not_moving": "Calibration failed because the reference device was barely moving. Make sure it's the one you're holding against the target device, or use \"Auto-detect devices\".",
+  "calibration_failed_not_together": "Calibration failed because the two devices didn't move together. Hold them firmly against each other, make sure the right ones are selected, then start again.",
+  "calibration_failed_not_enough_turning": "Calibration failed because the devices weren't turned enough. Hold them firmly together and turn them in every direction, then start again.",
+  "calibration_failed_kept_previous": "Your previous calibration was kept.",
+  "auto_detect_running": "Detecting devices. Hold a headset controller and a tracker firmly together, and keep turning them in different directions.",
+  "auto_detect_failed": "Couldn't tell which devices you're holding together. Hold a headset controller and a tracker firmly together, click \"Auto-detect devices\", and keep turning them in different directions.",
   "calibration_action_start": "Standard Calibration",
   "calibration_action_clear": "Clear Calibration",
   "calibration_action_continuous": "Continuous Calibration",

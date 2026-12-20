@@ -693,6 +693,23 @@ bool TrackingSystemCalibration::isDeviceTracking(const CalibrationDevice& device
     return VRState::getInstance()->getVrDevice(device.deviceId).bIsConnected && pose.poseIsValid && pose.result == vr::ETrackingResult::TrackingResult_Running_OK;
 }
 
+CalibrationStopReason TrackingSystemCalibration::whyItFailed(const CalibrationError error) const
+{
+    // how far each device turned in total
+    double referenceTurned = 0.0, targetTurned = 0.0;
+    for (size_t i = 1; i < m_samples.size(); i++) {
+        referenceTurned += Eigen::AngleAxisd(m_samples[i].reference.rot * m_samples[i - 1].reference.rot.transpose()).angle();
+        targetTurned += Eigen::AngleAxisd(m_samples[i].target.rot * m_samples[i - 1].target.rot.transpose()).angle();
+    }
+    if (std::max(referenceTurned, targetTurned) > k_FAILED_MIN_TURN_RAD) {
+        if (targetTurned < k_FAILED_BARELY_MOVED_RATIO * referenceTurned)
+            return CalibrationStopReason::TargetNotMoving;
+        if (referenceTurned < k_FAILED_BARELY_MOVED_RATIO * targetTurned)
+            return CalibrationStopReason::ReferenceNotMoving;
+    }
+    return error == CalibrationError::RmsErrorTooHigh ? CalibrationStopReason::NotMovingTogether : CalibrationStopReason::NotEnoughTurning;
+}
+
 void TrackingSystemCalibration::stopNotTracking()
 {
     // blame the reference only if the target is fine, the target is the usual culprit
@@ -1014,6 +1031,14 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
     if ((currentTime - m_lastTick) < (1.0 / k_TICK_RATE_HZ))
         return;
 
+    // the devices from before don't have to be tracking for this
+    if (state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD || state == CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS) {
+        if (detectCorrelatingDevices(currentTime))
+            state = state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD ? CalibrationState::NONE : CalibrationState::CONTINUOUS_IDLE;
+        m_lastTick = currentTime;
+        return;
+    }
+
     // don't sit at the same progress forever when a device isn't tracking
     const bool stopWhenStuck = ConfigurationManager::getInstance()->getConfiguration()->stop_stuck_calibrations;
     if (stopWhenStuck && isCalibrating()) {
@@ -1077,23 +1102,7 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
         }
     }
 
-    if (state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD || state == CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS) {
-        // @TODO: measure velocities, compare, determine devices
-        if (detectCorrelatingDevices(currentTime)) {
-            if (state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD) {
-                state = CalibrationState::NONE;
-            } else if (state == CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS) {
-                state = CalibrationState::CONTINUOUS_IDLE;
-            }
-        }
-    }
-
     m_lastTick = currentTime;
-
-    // exit if we're auto detecting
-    if (state == CalibrationState::AUTO_DETECT_DEVICES_STANDARD || state == CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS) {
-        return;
-    }
 
     if (state == CalibrationState::CONTINUOUS_IDLE) {
         wantedUpdateInterval = 1.0;
@@ -1219,12 +1228,14 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
     if (m_samples.size() >= getSampleCount()) {
         switch (state) {
         case CalibrationState::SAMPLE: {
-            // force calibration in standard mode
-            if (computeCalibrationOneshot(currentTime, true) == CalibrationError::None) {
-                LOG_CALIB_INFO("Finished calibration, profile saved");
+            // a bad result would replace a calibration that works
+            const CalibrationError error = computeCalibrationOneshot(currentTime, false);
+            if (error == CalibrationError::None) {
+                LOG_CALIB_INFO("Finished standard calibration, profile saved");
+            } else {
+                stopReason = whyItFailed(error);
+                LOG_CALIB_WARN("The calibration failed, {}", isValidCalibration() ? "keeping the previous one" : "there is no previous one to keep");
             }
-
-            LOG_CALIB_INFO("Finished standard calibration, profile saved");
 
             state = CalibrationState::NONE;
             break;
@@ -1305,111 +1316,72 @@ void TrackingSystemCalibration::autoDetectDevices()
 {
     LOG_CALIB_INFO("Entering auto-detection mode...");
     state = isContinuousCalibration() ? CalibrationState::AUTO_DETECT_DEVICES_CONTINUOUS : CalibrationState::AUTO_DETECT_DEVICES_STANDARD;
-    m_candidateScore = 0;
+    stopReason = CalibrationStopReason::None;
+    wantedUpdateInterval = 0.0;
     m_autoDetectStartTime = NAN;
-    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-        m_autoDetectSpeeds[i] = 0.0;
-    }
+    m_autoDetectLastCheck = NAN;
+    m_deviceMatcher.reset();
 }
 
 bool TrackingSystemCalibration::detectCorrelatingDevices(double currentTime)
 {
     // init time (NAN = new auto detect run)
-    if (isnan(m_autoDetectStartTime)) {
-        m_autoDetectStartTime = (float)currentTime;
-    }
+    if (isnan(m_autoDetectStartTime))
+        m_autoDetectStartTime = m_autoDetectLastCheck = currentTime;
 
-    vr::TrackedDeviceIndex_t frameRefId = vr::k_unTrackedDeviceIndexInvalid;
-    vr::TrackedDeviceIndex_t frameTargetId = vr::k_unTrackedDeviceIndexInvalid;
-    double frameClosestSpeedDelta = 999.0;
-
-    // because some vendors (vd) do njot provide velocity we estimate it from first principles...
-    double deltaTime = currentTime - m_lastTick;
+    const std::string hmdSystem = VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd).szTrackingSystemId;
+    std::map<uint32_t, Eigen::Quaterniond> rotations;
+    std::vector<uint32_t> references, targets;
+    bool hasControllers = false;
     for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        const auto device = VRState::getInstance()->getVrDevice(i);
         const auto& pose = CalibrationManager::getInstance()->m_poses[i];
-        bool actuallyConnected = VRState::getInstance()->getVrDevice(i).bIsConnected;
-        const auto& lastPose = CalibrationManager::getInstance()->m_lastPoses[i];
-        if (!actuallyConnected || !pose.poseIsValid || pose.result != vr::ETrackingResult::TrackingResult_Running_OK)
+        if (!device.bIsConnected || !pose.poseIsValid || pose.result != vr::ETrackingResult::TrackingResult_Running_OK)
             continue;
-        if (!lastPose.deviceIsConnected || !lastPose.poseIsValid || lastPose.result != vr::ETrackingResult::TrackingResult_Running_OK)
-            continue;
-        double deltas[3] = { (pose.vecPosition[0] - lastPose.vecPosition[0]), (pose.vecPosition[1] - lastPose.vecPosition[1]), (pose.vecPosition[2] - lastPose.vecPosition[2]) };
-        m_autoDetectSpeeds[i] += (deltas[0] * deltas[0] + deltas[1] * deltas[1] + deltas[2] * deltas[2]) / deltaTime;
-    }
-
-    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-        double speedI = m_autoDetectSpeeds[i];
-        if (isnan(speedI))
-            continue;
-        if (speedI < k_AUTO_DETECT_MIN_VELOCITY_THRESHOLD)
-            continue;
-
-        for (vr::TrackedDeviceIndex_t j = i + 1; j < vr::k_unMaxTrackedDeviceCount; j++) {
-            double speedJ = m_autoDetectSpeeds[j];
-            if (isnan(speedJ))
+        const bool isController = device.eDeviceClass == vr::TrackedDeviceClass_Controller;
+        const bool isTracker = device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker;
+        if (device.szTrackingSystemId == hmdSystem) {
+            // the headset moves with trackers that are worn, so it only counts when one can be mounted on it
+            if (!isController && !(i == vr::k_unTrackedDeviceIndex_Hmd))
                 continue;
-            if (speedJ < k_AUTO_DETECT_MIN_VELOCITY_THRESHOLD)
-                continue;
-
-            double speedDelta = std::abs(speedI - speedJ);
-            if (speedDelta < k_AUTO_DETECT_MAX_VELOCITY_DIFF && speedDelta < frameClosestSpeedDelta) {
-                frameClosestSpeedDelta = speedDelta;
-                frameRefId = i;
-                frameTargetId = j;
-            }
-        }
-    }
-
-    // figure out wtf moved
-    if (frameRefId != vr::k_unTrackedDeviceIndexInvalid) {
-        if (m_candidateRefId == vr::k_unTrackedDeviceIndexInvalid) {
-            // found match, start tracking the pair
-            m_candidateRefId = frameRefId;
-            m_candidateTargetId = frameTargetId;
-            m_candidateScore = 1;
-        } else if (m_candidateRefId == frameRefId && m_candidateTargetId == frameTargetId) {
-            // the same pair we found earlier are moving together
-            m_candidateScore++;
+            hasControllers |= isController;
+            references.push_back(i);
+        } else if (isController || isTracker) {
+            targets.push_back(i);
         } else {
-            // a different pair was found, this may be a false positive so decrease score for now
-            m_candidateScore--;
-            if (m_candidateScore <= 0) {
-                // the new pair is more prominent than the last one so replace it
-                m_candidateRefId = frameRefId;
-                m_candidateTargetId = frameTargetId;
-                m_candidateScore = 1;
-            }
+            continue;
         }
-    } else {
-        // no devices generated a valid pair, did the user stop moving?
-        if (m_candidateScore > 0)
-            m_candidateScore--;
+        rotations[i] = Eigen::Quaterniond(Pose_t(pose).rot);
     }
+    if (!isContinuousCalibration() && hasControllers)
+        std::erase(references, (uint32_t)vr::k_unTrackedDeviceIndex_Hmd);
+    m_deviceMatcher.add(currentTime, rotations);
 
-    if (currentTime - m_autoDetectStartTime >= k_AUTO_DETECT_DURATION) {
-        if (m_candidateRefId != vr::k_unTrackedDeviceIndexInvalid && m_candidateTargetId != vr::k_unTrackedDeviceIndexInvalid && m_candidateScore > k_AUTO_DETECT_MINIMUM_SCORE) {
-            const auto& refDevInfo = VRState::getInstance()->getVrDevice(m_candidateRefId);
-            const auto& targetDevInfo = VRState::getInstance()->getVrDevice(m_candidateTargetId);
-
-            referenceDevice.deviceId = m_candidateRefId;
-            referenceDevice.trackingSystem = refDevInfo.szTrackingSystemId;
-            referenceDevice.deviceModel = refDevInfo.szModel;
-            referenceDevice.deviceSerialNumber = refDevInfo.szSerial;
-
-            targetDevice.deviceId = m_candidateTargetId;
-            targetDevice.trackingSystem = targetDevInfo.szTrackingSystemId;
-            targetDevice.deviceModel = targetDevInfo.szModel;
-            targetDevice.deviceSerialNumber = targetDevInfo.szSerial;
-
-            LOG_CALIB_INFO("Automatically detected devices; ref: ID {}, target: ID {}", m_candidateRefId, m_candidateTargetId);
+    if (currentTime - m_autoDetectLastCheck >= k_AUTO_DETECT_CHECK_INTERVAL_SEC) {
+        m_autoDetectLastCheck = currentTime;
+        if (const auto match = m_deviceMatcher.find(references, targets)) {
+            const auto assign = [](CalibrationDevice& device, const uint32_t id) {
+                const auto& info = VRState::getInstance()->getVrDevice(id);
+                device.deviceId = id;
+                device.trackingSystem = info.szTrackingSystemId;
+                device.deviceModel = info.szModel;
+                device.deviceSerialNumber = info.szSerial;
+            };
+            assign(referenceDevice, match->reference);
+            assign(targetDevice, match->target);
+            hmdIsInReferenceTrackingSystem = true;
+            LOG_CALIB_INFO("Automatically detected devices; ref: ID {}, target: ID {}", match->reference, match->target);
 
             // we found a new tracking system pair, update the settings
             CalibrationManager::getInstance()->saveConfig();
             return true;
-        } else {
-            LOG_CALIB_WARN("Failed to automatically detect devices. Did the user move them enough?");
-            return true;
         }
+    }
+
+    if (currentTime - m_autoDetectStartTime >= k_AUTO_DETECT_TIMEOUT_SEC) {
+        stopReason = CalibrationStopReason::NothingDetected;
+        LOG_CALIB_WARN("Failed to automatically detect devices. Did the user move them enough?");
+        return true;
     }
     return false;
 }
@@ -1788,11 +1760,17 @@ void TrackingSystemCalibration::realignTick(const double currentTime, const doub
                 now.leftHand = Pose_t(pose).trans;
             else if (device.eControllerRole == vr::TrackedControllerRole_RightHand)
                 now.rightHand = Pose_t(pose).trans;
-        } else if (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker && isTarget) {
+        } else if (isTarget && (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker || device.eDeviceClass == vr::TrackedDeviceClass_Controller)) {
             if (!stations.empty())
                 station_hold::holdPose(pose, stations.data(), stations.size());
             const Pose_t p(pose);
-            now.trackers[device.szSerial] = { calibratedRotation * Eigen::Quaterniond(p.rot), calibratedRotation * (calibratedScale * p.trans) + calibratedTranslation };
+            const wake::Pose calibrated { calibratedRotation * Eigen::Quaterniond(p.rot), calibratedRotation * (calibratedScale * p.trans) + calibratedTranslation };
+            if (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker)
+                now.trackers[device.szSerial] = calibrated;
+            else if (device.eControllerRole == vr::TrackedControllerRole_LeftHand)
+                now.leftHandWithTrackers = calibrated.pos;
+            else if (device.eControllerRole == vr::TrackedControllerRole_RightHand)
+                now.rightHandWithTrackers = calibrated.pos;
         }
     }
 
@@ -1853,7 +1831,7 @@ void CalibrationManager::updateRealignment(const double currentTime)
                 }
                 // SteamVR makes up a 1 m square while it doesn't know the room
                 const bool madeUp = count == 4 && std::all_of(walls.begin(), walls.end(), [](const auto& w) { return std::abs(std::abs(w.vCorners[0].v[0]) - 0.5f) < 0.001f && std::abs(std::abs(w.vCorners[0].v[2]) - 0.5f) < 0.001f; });
-                if (madeUp)
+                if (madeUp || !wake::hasSize(m_room))
                     m_room.clear();
             }
         }

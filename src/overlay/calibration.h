@@ -1,5 +1,6 @@
 #pragma once
 
+#include "device_match.h"
 #include "ipc_client.h"
 #include "openvr.h"
 #include "protocol.h"
@@ -16,10 +17,8 @@ constexpr double k_TICK_RATE_HZ = 20.0; // tick rate spacecal's internal logic r
 constexpr double k_LIVE_METRIC_INTERVAL_SEC = 0.05; // interval in seconds for live metric updates
 constexpr double k_MAX_INVALID_CALIBRATION_TIME_SEC = 60.0; // 60s between invalid calibrations
 constexpr double k_IPC_CONNECTION_RETRY_INTERVAL_SEC = 0.25; // 250ms between IPC connection attempts
-constexpr double k_AUTO_DETECT_DURATION = 5.0; // 2 seconds for auto-detection
-constexpr int k_AUTO_DETECT_MINIMUM_SCORE = 40;
-constexpr float k_AUTO_DETECT_MIN_VELOCITY_THRESHOLD = 0.1f; // devices need to be moving enough for us to consider them
-constexpr float k_AUTO_DETECT_MAX_VELOCITY_DIFF = 0.15f; // speed tolerance between devices, we only allow for up to this much variance in speed due to hardware differences and unit to unit variance
+constexpr double k_AUTO_DETECT_TIMEOUT_SEC = 20.0; // gives up if no two devices were moving together by then
+constexpr double k_AUTO_DETECT_CHECK_INTERVAL_SEC = 0.5;
 constexpr double k_PLAYSPACE_JUMP_WORLD_FROM_DRIVER_ANGLE_THRESHOLD_RAD = 1.0 * (EIGEN_PI / 180.0); // the angular threshold of movement for detecting sudden playspace jumps from a device
 constexpr double k_PLAYSPACE_JUMP_WORLD_FROM_DRIVER_POS_THRESHOLD_METERS = 0.005; // the threshold in metres for detecting sudden playspace jumps from a device
 
@@ -43,13 +42,22 @@ constexpr double k_ROOM_INTERVAL_SEC = 4.0; // how often to look at the room bou
 constexpr double k_ROOM_FAST_INTERVAL_SEC = 0.5; // while it's needed: around a sleep, a restart or a new calibration
 constexpr double k_METRIC_HISTORY_TIMESPAN = 60.0; // how much time in seconds we keep track of for the graphs
 constexpr double k_CALIBRATION_NOT_TRACKING_TIMEOUT_SEC = 30.0; // a standard calibration stops after this long without both devices tracking
+constexpr double k_FAILED_MIN_TURN_RAD = 1.0; // after a failed calibration: less than this from both devices is just not enough movement
+constexpr double k_FAILED_BARELY_MOVED_RATIO = 1.0 / 3.0; // and turning this much less than the other one means it wasn't held with it
 constexpr double k_WARN_DEVICE_NOT_TRACKING_INTERVAL_SEC = 5.0; // time in seconds between "Device isnt tracking" log msgs
 
-// why the last standard calibration stopped before finishing
+// why the last standard calibration, or auto-detection, didn't work
 enum class CalibrationStopReason : uint8_t {
     None,
     ReferenceNotTracking,
     TargetNotTracking,
+    // finished, but the result couldn't be used
+    ReferenceNotMoving,
+    TargetNotMoving,
+    NotEnoughTurning,
+    NotMovingTogether,
+    // auto-detection didn't find a pair
+    NothingDetected,
 };
 
 enum class CalibrationState : uint8_t {
@@ -275,6 +283,7 @@ public:
 private:
     Sample_t collectSample(double currentTime) const;
     bool isDeviceTracking(const CalibrationDevice& device) const;
+    [[nodiscard]] CalibrationStopReason whyItFailed(CalibrationError error) const;
     void stopNotTracking(); // ends a standard calibration whose devices aren't tracking. the previous calibration is kept
     std::vector<StationReference> captureStationReferences() const;
     inline size_t getSampleCount() const { return (size_t)calibrationSpeed; }
@@ -356,11 +365,9 @@ private:
     double m_lastBothTrackingTime = NAN; // NAN = new calibration run
 
     // for auto device detection
-    int m_candidateScore = 0;
-    float m_autoDetectStartTime = NAN;
-    vr::TrackedDeviceIndex_t m_candidateRefId = vr::k_unTrackedDeviceIndexInvalid;
-    vr::TrackedDeviceIndex_t m_candidateTargetId = vr::k_unTrackedDeviceIndexInvalid;
-    double m_autoDetectSpeeds[vr::k_unMaxTrackedDeviceCount] = {};
+    double m_autoDetectStartTime = NAN;
+    double m_autoDetectLastCheck = NAN;
+    DeviceMatcher m_deviceMatcher;
     bool m_shouldForceCalibrateNextTime = true;
 
     // for detecting if a device jumps from one playspace to another

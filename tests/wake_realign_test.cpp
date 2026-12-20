@@ -29,6 +29,8 @@ struct Person {
     Correction applied; // by the realigner
     std::vector<Eigen::Vector3d> room;
     bool tPose = false;
+    bool otherControllers = false; // held ones are tracked like the trackers, the headset's own lie on a table
+    double headTurn = 0.0;
     bool moving = true;
     bool headTracking = true;
     Event last = Event::None;
@@ -51,6 +53,15 @@ struct Person {
             const double handHeight = tPose ? 1.35 : 0.9;
             s.leftHand = base + facing * Eigen::Vector3d(-hand, handHeight + (tPose ? 0.12 : 0.0), 0.05);
             s.rightHand = base + facing * Eigen::Vector3d(hand, handHeight, -0.05);
+            if (otherControllers) {
+                const Correction all = applied.after(drift);
+                s.leftHandWithTrackers = all.apply(*s.leftHand);
+                s.rightHandWithTrackers = all.apply(*s.rightHand);
+                s.leftHand = Eigen::Vector3d(2.0, floor + 0.8, 1.0);
+                s.rightHand = Eigen::Vector3d(2.2, floor + 0.8, 1.0);
+                if (s.head)
+                    s.head->rot = yaw(headTurn) * s.head->rot;
+            }
             const double step = moving ? 0.1 * std::sin(1.1 * walk) : 0.0;
             const auto wear = [&](const char* name, Eigen::Vector3d offset, double turned) {
                 const Correction all = applied.after(drift);
@@ -322,6 +333,47 @@ int main()
         p.run(10);
         holdTPose(p);
         check(p.corrections == 1, "switches: no T-pose when that's off");
+    }
+
+    {
+        const std::vector<Eigen::Vector3d> point(4, Eigen::Vector3d(0.1, 0, 0.2));
+        check(!hasSize(point) && !hasSize({}) && hasSize(room), "a boundary with no size is told apart");
+        Realigner r;
+        r.startFrom(point);
+        check(!r.isStartingUp(), "and not compared with after a restart");
+    }
+    for (const Correction& m : { moved, Correction { -2.5, { 0.4, -0.1, 0.9 } }, Correction { 0.1, { 0.2, 0.02, 0.25 } } }) {
+        Person p;
+        p.otherControllers = true;
+        p.run(300);
+        p.sleep(m);
+        p.run(30);
+        check(p.corrections == 0, "other controllers: moves nothing before the T-pose");
+        holdTPose(p);
+        check(p.last == Event::Realigned && p.error() < 0.08, "other controllers: the T-pose realigns");
+        p.run(1000);
+        check(p.last == Event::Refined && p.error() < 0.03, "other controllers: within 3 cm after refining");
+        p.sleep({});
+        p.run(5);
+        const int before = p.corrections;
+        holdTPose(p);
+        check(p.corrections == before && p.last == Event::NotNeeded, "other controllers: a sleep that moved nothing changes nothing");
+    }
+    {
+        Person p;
+        p.otherControllers = true;
+        p.run(300);
+        p.sleep(moved);
+        p.run(12);
+        p.headTurn = 1.2;
+        holdTPose(p);
+        check(p.corrections == 0, "other controllers: not while looking to the side");
+        p.headTurn = 0.2;
+        holdTPose(p);
+        check(p.last == Event::Realigned, "other controllers: a small turn of the head is fine");
+        p.headTurn = 0.0;
+        p.run(1000);
+        check(p.error() < 0.06, "other controllers: and gets evened out");
     }
 
     std::printf("%d failed\n", failures);

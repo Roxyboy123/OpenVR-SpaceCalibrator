@@ -34,6 +34,9 @@ struct Snapshot {
     std::optional<Pose> head;
     std::optional<Eigen::Vector3d> leftHand;
     std::optional<Eigen::Vector3d> rightHand;
+    // controllers tracked by the same system as the trackers. after a sleep they're off by as much as the trackers are
+    std::optional<Eigen::Vector3d> leftHandWithTrackers;
+    std::optional<Eigen::Vector3d> rightHandWithTrackers;
     std::map<std::string, Pose> trackers; // by serial, only the ones that are tracking
     std::vector<Eigen::Vector3d> room; // corners of the room boundary, empty if there is none
 };
@@ -48,6 +51,9 @@ struct Correction {
     [[nodiscard]] Correction inverse() const { return { -turn, -(rotation().conjugate() * shift) }; }
     [[nodiscard]] Correction after(const Correction& first) const { return { turn + first.turn, rotation() * first.shift + shift }; }
 };
+
+// SteamVR can report a boundary whose corners are all in one spot, which says nothing about the room
+[[nodiscard]] bool hasSize(const std::vector<Eigen::Vector3d>& room);
 
 enum class State {
     Learning, // calibration is trusted
@@ -125,7 +131,8 @@ private:
     };
 
     void learn(const Snapshot& now);
-    [[nodiscard]] bool isTPose(const Snapshot& s) const;
+    // handsAreOff: the hands are in the trackers' space, so where they are relative to the head says little
+    [[nodiscard]] bool isTPose(const Snapshot& s, bool handsAreOff) const;
     [[nodiscard]] bool isHeldStill() const;
     void addToFit(Fit& fit, const Snapshot& now, double bodyYaw, const Correction& base, const Correction& guess) const;
     [[nodiscard]] std::optional<Correction> solve(const Fit& fit) const;
@@ -159,7 +166,8 @@ private:
 
     double m_headLostSince = NAN;
     double m_headBackSince = NAN;
-    std::deque<Snapshot> m_recent;
+    std::deque<Snapshot> m_recent; // leftHand and rightHand are the ones making the pose
+    bool m_recentHandsAreOff = false;
     Fit m_fit;
 
     // refining, relative to the calibration right after the T-pose. turns happen around the pivot
