@@ -105,6 +105,53 @@ void showMessageDialog(const std::string& title, const std::string& message)
     MessageBoxA(nullptr, message.c_str(), title.c_str(), 0);
 }
 
+std::filesystem::path getDesktopDir()
+{
+    PWSTR path_pwstr = NULL;
+    std::filesystem::path thePath;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Desktop, 0, NULL, &path_pwstr)))
+        thePath = path_pwstr;
+    CoTaskMemFree(path_pwstr);
+    return thePath;
+}
+
+std::filesystem::path compressFolder(const std::filesystem::path& parent, const std::string& name)
+{
+    // comes with Windows 10 and later, and can write zip files
+    wchar_t system[MAX_PATH] = {};
+    if (GetSystemDirectoryW(system, MAX_PATH) == 0)
+        return {};
+    const std::filesystem::path tar = std::filesystem::path(system) / "tar.exe";
+    const std::filesystem::path archive = parent / (name + ".zip");
+    const std::wstring folder = std::filesystem::path(name).wstring();
+    std::wstring command = L"tar.exe -a -c -f \"" + folder + L".zip\" \"" + folder + L"\"";
+
+    STARTUPINFOW startup = { .cb = sizeof(STARTUPINFOW) };
+    PROCESS_INFORMATION process = {};
+    if (!CreateProcessW(tar.c_str(), command.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, NULL, parent.c_str(), &startup, &process)) {
+        LOG_ERROR("Couldn't start {}, error {}", tar.string(), GetLastError());
+        return {};
+    }
+    DWORD exitCode = 1;
+    if (WaitForSingleObject(process.hProcess, 120 * 1000) == WAIT_OBJECT_0)
+        GetExitCodeProcess(process.hProcess, &exitCode);
+    else
+        TerminateProcess(process.hProcess, 1);
+    CloseHandle(process.hThread);
+    CloseHandle(process.hProcess);
+    return exitCode == 0 ? archive : std::filesystem::path {};
+}
+
+void showFileInFileBrowser(const std::filesystem::path& file)
+{
+    PIDLIST_ABSOLUTE item = ILCreateFromPathW(file.c_str());
+    if (!item)
+        return;
+    if (FAILED(SHOpenFolderAndSelectItems(item, 0, nullptr, 0)))
+        ShellExecuteW(NULL, L"open", L"explorer.exe", (L"/select,\"" + file.wstring() + L"\"").c_str(), NULL, SW_SHOWNORMAL);
+    ILFree(item);
+}
+
 void launchDirInFileBrowser(const std::filesystem::path& szDirectory)
 {
     PIDLIST_ABSOLUTE nativeFolder = ILCreateFromPathW(szDirectory.c_str());

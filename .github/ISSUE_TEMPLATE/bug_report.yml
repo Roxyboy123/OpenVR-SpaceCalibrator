@@ -49,7 +49,7 @@ body:
   - type: markdown
     attributes:
       value: >-
-        You are advised to also provide logs to help make it easier for me to
-        troubleshoot your issues. You can go to Space Calibrator -> About and
-        click the [View logs] button to open the folder. Please attach
-        `log_overlay_latest.log` and `log_driver_latest.log`. Thank you!
+        Please attach a debug report. In Space Calibrator, open New features and
+        click Save debug report, then drag the zip from your desktop into this
+        issue. It has your settings, logs, device serial numbers, play area shape
+        and recorded movement in it, and anyone can see it here. Thank you!

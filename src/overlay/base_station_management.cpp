@@ -74,6 +74,7 @@ namespace bluetooth {
         std::mutex mutexScanThread;
         std::condition_variable cvScanThread;
         std::atomic<bool> bScanThreadRunning = false;
+        std::atomic<bool> bRescanRequested = false;
     };
 
     BaseStationManagementState_t g_base_station_state;
@@ -794,6 +795,45 @@ namespace bluetooth {
         return simpleble_adapter_is_bluetooth_enabled();
     }
 
+    // (re)starts scanning on every adapter. only call this from the scan thread
+    bool _start_scanning()
+    {
+        auto& aAdapters = g_base_station_state.aAdapters;
+
+        if (aAdapters.empty()) {
+            size_t dwAdapterCount = simpleble_adapter_get_count();
+            for (size_t i = 0; i < dwAdapterCount; i++) {
+                simpleble_adapter_t adapter = simpleble_adapter_get_handle(i);
+                if (adapter) {
+                    aAdapters.push_back(adapter);
+                }
+            }
+            LOG_BLUETOOTH_INFO("Found {} Bluetooth adapter(s)", aAdapters.size());
+        }
+
+        bool bSuccess = true;
+        for (simpleble_adapter_t adapter : aAdapters) {
+            bool bActive = false;
+            if (simpleble_adapter_scan_is_active(adapter, &bActive) == SIMPLEBLE_SUCCESS && bActive) {
+                simpleble_adapter_scan_stop(adapter);
+            }
+
+            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_start(adapter, _ble_callbackStart, (void*)&g_base_station_state) == SIMPLEBLE_SUCCESS);
+            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_stop(adapter, _ble_callbackStop, (void*)&g_base_station_state) == SIMPLEBLE_SUCCESS);
+            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_found(adapter, _ble_callbackDevUpdate, (void*)&g_base_station_state) == SIMPLEBLE_SUCCESS);
+            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_updated(adapter, _ble_callbackDevUpdate, (void*)&g_base_station_state) == SIMPLEBLE_SUCCESS);
+            bSuccess = bSuccess && (simpleble_adapter_scan_start(adapter) == SIMPLEBLE_SUCCESS);
+        }
+
+        if (!bSuccess) {
+            LOG_BLUETOOTH_WARN("Failed to start scanning for base stations, Check Again looks for Bluetooth adapters again");
+            // the adapter may have been unplugged, so get new handles next time. the old ones are leaked on purpose:
+            // simpleble doesn't unregister its radio event when an adapter is destroyed
+            aAdapters.clear();
+        }
+        return bSuccess;
+    }
+
     void _scan_init_thread_main()
     {
         platform::setThreadName("BluetoothScanInitThread");
@@ -804,42 +844,34 @@ namespace bluetooth {
         bool comInitialized = SUCCEEDED(hr);
 #endif
 
-        bool bSuccess = true;
-        if (g_base_station_state.aAdapters.empty()) {
-            g_base_station_state.aAdapters.resize(simpleble_adapter_get_count());
-            g_base_station_state.aTrackedBaseStations.reserve(k_ESTIMATED_MAX_BASE_STATION_COUNT);
-        }
-
-        // Scan bluetooth adapters
-        for (size_t i = 0; i < g_base_station_state.aAdapters.size(); i++) {
-            g_base_station_state.aAdapters[i] = simpleble_adapter_get_handle(i);
-        }
+        g_base_station_state.aTrackedBaseStations.reserve(k_ESTIMATED_MAX_BASE_STATION_COUNT);
 
         ble_worker_start();
 
-        // Scan for stuff
-        for (size_t i = 0; i < g_base_station_state.aAdapters.size(); i++) {
-            simpleble_adapter_t adapter = g_base_station_state.aAdapters[i];
-            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_start(adapter, _ble_callbackStart, (void*)&g_base_station_state) == simpleble_err_t::SIMPLEBLE_SUCCESS);
-            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_stop(adapter, _ble_callbackStop, (void*)&g_base_station_state) == simpleble_err_t::SIMPLEBLE_SUCCESS);
-            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_found(adapter, _ble_callbackDevUpdate, (void*)&g_base_station_state) == simpleble_err_t::SIMPLEBLE_SUCCESS);
-            bSuccess = bSuccess && (simpleble_adapter_set_callback_on_scan_updated(adapter, _ble_callbackDevUpdate, (void*)&g_base_station_state) == simpleble_err_t::SIMPLEBLE_SUCCESS);
+        // scans once like this, and again only when asked to. Bluetooth may have been off or unplugged the first time, and
+        // Windows ends the scan when it's turned off
+        _start_scanning();
+        while (g_base_station_state.bScanThreadRunning) {
+            {
+                std::unique_lock<std::mutex> lock(g_base_station_state.mutexScanThread);
+                g_base_station_state.cvScanThread.wait(lock, [] {
+                    return !g_base_station_state.bScanThreadRunning || g_base_station_state.bRescanRequested;
+                });
+            }
+            if (!g_base_station_state.bScanThreadRunning) {
+                break;
+            }
+            g_base_station_state.bRescanRequested = false;
 
-            // Scan begin scanning
-            bSuccess = bSuccess && (simpleble_adapter_scan_start(adapter) == simpleble_err_t::SIMPLEBLE_SUCCESS);
+            if (!is_bluetooth_available()) {
+                LOG_BLUETOOTH_INFO("Bluetooth is off or missing, can't look for base stations");
+            } else if (!_start_scanning()) {
+                _start_scanning(); // the old adapter was gone, this one uses new handles
+            }
         }
 
-        if (!bSuccess) {
-            LOG_BLUETOOTH_WARN("Failed to fully initialise base station BLE scanning");
-        }
-
-        g_base_station_state.bScanThreadRunning = true;
-
-        {
-            std::unique_lock<std::mutex> lock(g_base_station_state.mutexScanThread);
-            g_base_station_state.cvScanThread.wait(lock, [] {
-                return !g_base_station_state.bScanThreadRunning;
-            });
+        for (simpleble_adapter_t adapter : g_base_station_state.aAdapters) {
+            simpleble_adapter_scan_stop(adapter);
         }
 
 #if OS_WINDOWS
@@ -851,18 +883,23 @@ namespace bluetooth {
 
     bool init_base_station_management()
     {
+        g_base_station_state.bScanThreadRunning = true;
         g_base_station_state.scannerThread = std::thread(_scan_init_thread_main);
         return true;
+    }
+
+    void request_base_station_rescan()
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_base_station_state.mutexScanThread);
+            g_base_station_state.bRescanRequested = true;
+        }
+        g_base_station_state.cvScanThread.notify_all();
     }
 
     bool shutdown_base_station_management()
     {
         bool bSuccess = true;
-
-        for (size_t i = 0; i < g_base_station_state.aAdapters.size(); i++) {
-            simpleble_adapter_t adapter = g_base_station_state.aAdapters[i];
-            bSuccess = bSuccess && (simpleble_adapter_scan_stop(adapter) == simpleble_err_t::SIMPLEBLE_SUCCESS);
-        }
 
         {
             std::lock_guard<std::mutex> lock(g_base_station_state.mutexScanThread);

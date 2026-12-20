@@ -34,6 +34,11 @@ public:
     [[nodiscard]] vr::VROverlayHandle_t getOverlayThumbnailHandle() const { return m_overlayThumbnailHandle; }
     [[nodiscard]] static inline VRState* getInstance() { return s_instance; }
 
+    // whether SteamVR opens Space Calibrator when it starts. SteamVR keeps this setting itself
+    [[nodiscard]] bool canAutoLaunch() const;
+    [[nodiscard]] bool isAutoLaunchEnabled() const;
+    bool setAutoLaunch(bool enabled) const;
+
     void identifyDevice(const vr::TrackedDeviceIndex_t deviceId) const;
     vr::ETrackedPropertyError getSteamVrPropString(const vr::TrackedDeviceIndex_t deviceId, vr::ETrackedDeviceProperty deviceProperty, std::string& string) const;
     [[nodiscard]] bool isHmdVirtualDesktop() const;

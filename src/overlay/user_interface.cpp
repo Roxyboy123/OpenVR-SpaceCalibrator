@@ -3,10 +3,13 @@
 #include "calibration.h"
 #include "configuration.h"
 #include "constants.h"
+#include "debug_report.h"
 #include "imgui.h"
 #include "imgui_extensions.h"
 #include "localisation.h"
+#include "reentry_logger.h"
 #include "log.h"
+#include "platform.h"
 #include "util.h"
 
 namespace spacecal {
@@ -327,10 +330,15 @@ inline void buildCalibrationCommonControls(spacecal::TrackingSystemCalibration& 
         calibration.start();
     }
 
+    // continuous calibration would pause these and throw away the base station poses they hold on to
+    const bool bAutoCalibration = calibration.holdBaseStations || calibration.realignAfterSleep || calibration.realignAfterRestart;
+
     ImGui::SameLine();
+    ImGui::BeginDisabled(bAutoCalibration);
     if (ImGui::IconButton(ICON_MS_SYNC, LOCALE_GET("calibration_action_continuous").c_str(), ImVec2(width * scale, ImGui::GetTextLineHeight() * 2))) {
         calibration.startContinuous();
     }
+    ImGui::EndDisabled();
 
     ImGui::EndDisabled();
 
@@ -384,6 +392,9 @@ inline void buildCalibrationCommonControls(spacecal::TrackingSystemCalibration& 
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
+    if (bAutoCalibration && !calibration.isContinuousCalibration()) {
+        ImGui::TextWrappedDisabled(LOCALE_GET("continuous_disabled").c_str());
+    }
     ImGui::NewLine();
 
     // continuous settings
@@ -779,6 +790,10 @@ void page_calibration(double currentTime)
             spacecal::TrackingSystemCalibration& calibration = spacecal::CalibrationManager::getInstance()->getCalibration(i);
             ImGui::PushID(fmt::format("calibration_id__{}", i).c_str());
 
+            // with these on, it only has to be calibrated once. holding the base stations starts with the next calibration
+            const bool bFixesOn = calibration.holdBaseStations && calibration.realignAfterSleep && calibration.realignAfterRestart;
+            const bool bStaysCalibrated = bFixesOn && !calibration.stationReferences.empty();
+
             std::string szCalibrationStatusIcon = "";
             std::string szCalibrationStatusMessage = "";
             std::string szCalibrationStatusDescription = "";
@@ -787,12 +802,12 @@ void page_calibration(double currentTime)
             case CalibrationState::NONE:
                 if (calibration.isValidCalibration()) {
                     szCalibrationStatusIcon = ICON_MS_TASK_ALT;
-                    szCalibrationStatusMessage = "calibration_status_standard";
-                    szCalibrationStatusDescription = "calibration_status_standard_description";
+                    szCalibrationStatusMessage = bStaysCalibrated ? "calibration_status_auto" : "calibration_status_standard";
+                    szCalibrationStatusDescription = bStaysCalibrated ? "calibration_status_auto_description" : "calibration_status_standard_description";
                 } else {
                     szCalibrationStatusIcon = ICON_MS_HELP;
                     szCalibrationStatusMessage = "calibration_status_none";
-                    szCalibrationStatusDescription = "calibration_status_none_description";
+                    szCalibrationStatusDescription = bFixesOn ? "calibration_status_none_auto_description" : "calibration_status_none_description";
                 }
                 break;
             case CalibrationState::EDITING:
@@ -840,6 +855,12 @@ void page_calibration(double currentTime)
                 }
 
                 ImGui::EndCard();
+            }
+
+            if (calibration.state == CalibrationState::NONE && calibration.stopReason != CalibrationStopReason::None) {
+                ImGui::BeginCardDanger("calibration_stopped");
+                ImGui::TextWrapped("%s", LOCALE_GET(calibration.stopReason == CalibrationStopReason::TargetNotTracking ? "calibration_stopped_target_not_tracking" : "calibration_stopped_reference_not_tracking").c_str());
+                ImGui::EndCardDanger();
             }
 
             auto hmdMeta = VRState::getInstance()->getHmdMeta();
@@ -1063,6 +1084,21 @@ void page_settings(double currentTime)
     }
 }
 
+static void buildBaseStationRescanButton(double currentTime)
+{
+    // scanning takes a moment, so show that the press did something
+    constexpr double k_RESCAN_FEEDBACK_SEC = 4.0;
+    static double s_lastRescanTime = -INFINITY;
+
+    const bool bChecking = currentTime - s_lastRescanTime < k_RESCAN_FEEDBACK_SEC;
+    ImGui::BeginDisabled(bChecking);
+    if (ImGui::IconButton(ICON_MS_SYNC, LOCALE_GET(bChecking ? "base_stations_checking" : "base_stations_action_check_again").c_str())) {
+        bluetooth::request_base_station_rescan();
+        s_lastRescanTime = currentTime;
+    }
+    ImGui::EndDisabled();
+}
+
 void page_base_station_management(double currentTime)
 {
     ImGui::TextTitle("%s", LOCALE_GET("base_stations_title").c_str());
@@ -1071,6 +1107,7 @@ void page_base_station_management(double currentTime)
         ImGui::TextDisabled(ICON_MS_BLUETOOTH_DISABLED "  ");
         ImGui::SameLine();
         ImGui::TextDisabled(LOCALE_GET("base_stations_no_bluetooth").c_str());
+        buildBaseStationRescanButton(currentTime);
         return;
     }
 
@@ -1095,6 +1132,8 @@ void page_base_station_management(double currentTime)
         if (ImGui::IconButton(ICON_MS_LIGHT_OFF, LOCALE_GET("base_stations_action_sleep_all").c_str())) {
             bluetooth::set_all_base_station_power_state(bluetooth::PowerState_Sleep);
         }
+        ImGui::SameLine();
+        buildBaseStationRescanButton(currentTime);
 
         ImGui::Spacing();
         ImGui::Separator();
@@ -1103,6 +1142,7 @@ void page_base_station_management(double currentTime)
 
     if (dwBaseStationCount < 1) {
         ImGui::TextDisabled(LOCALE_GET("base_stations_none_found").c_str());
+        buildBaseStationRescanButton(currentTime);
     } else {
         uint16_t activeChannelsMask = 0; // bitwise mask; we have 16 channels on 2.0s so only up to 16 unique bits (slots) to use
 
@@ -1511,6 +1551,206 @@ void page_debug(double currentTime)
     plot_sample_rotations_on_unit_sphere(calibration.m_samples);
 }
 
+static void buildDebugReportCard()
+{
+    static bool s_wasWorking = false;
+    const auto status = debug_report::status();
+    const bool working = status == debug_report::Status::Working;
+
+    ImGui::BeginCard("extras_report");
+    ImGui::TextHeading("Something not working?");
+    ImGui::TextWrapped("If something isn't working, you can send a debug report so the problem can be found and patched.");
+    ImGui::TextWrapped("1. Click Save debug report after the problem happens. This saves a single file to your desktop with everything needed to look into it.");
+    ImGui::TextWrapped("2. Open a new issue on this version's GitHub page, then describe what went wrong and roughly when it happened.");
+    ImGui::TextWrapped("3. Drag the file from your desktop into the issue and submit it.");
+    ImGui::TextWrappedDisabled("Nothing is sent automatically. The file includes your settings, logs, device serial numbers, the shape of your play area and how you moved while debugging was on. Your user name is left out. Anyone can see what you attach to a GitHub issue.");
+    ImGui::BeginDisabled(working);
+    if (ImGui::Button(working ? "Saving..." : "Save debug report"))
+        debug_report::start();
+    ImGui::EndDisabled();
+    if constexpr (sizeof(SPACECAL_FORK_ISSUES_URL) > 1) {
+        ImGui::SameLine();
+        if (ImGui::Button("Open GitHub"))
+            platform::launchWebpage(SPACECAL_FORK_ISSUES_URL);
+    }
+    if (status == debug_report::Status::Done) {
+        ImGui::TextWrapped("Saved to your desktop: %s", debug_report::result().filename().string().c_str());
+        if (s_wasWorking && !g_state.bIsRunningInOverlay)
+            platform::showFileInFileBrowser(debug_report::result());
+    } else if (status == debug_report::Status::Failed) {
+        ImGui::TextWrappedColored(Colors::Yellow, "Couldn't save the report. The files are in the space-calibrator folder, see the log there for what went wrong.");
+    }
+    s_wasWorking = working;
+    ImGui::EndCard();
+}
+
+// asked once, as the experimental features are off by default
+static void buildExperimentalQuestion()
+{
+    auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+    auto* pManager = CalibrationManager::getInstance();
+    const char* k_POPUP = "##experimental_modal";
+    if (!pConfig->experimental_offered && pManager->getCalibrationCount() > 0 && !ImGui::IsPopupOpen(k_POPUP))
+        ImGui::OpenPopup(k_POPUP);
+
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Always);
+    if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
+        return;
+    ImGui::TextTitle("Turn on the experimental features?");
+    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps or SteamVR restarts.");
+    ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the New features page.");
+    ImGui::Spacing();
+    const bool yes = ImGui::Button("Turn them on");
+    ImGui::SameLine();
+    const bool no = ImGui::Button("Leave them off");
+    if (yes || no) {
+        if (yes) {
+            auto& c = pManager->getCalibration(0);
+            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = true;
+        }
+        pConfig->experimental_offered = true;
+        pManager->saveConfig();
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
+}
+
+// Everything this fork changes, each with its own switch. With all of them off it behaves like the original
+void page_extras(double currentTime)
+{
+    auto* pManager = CalibrationManager::getInstance();
+    auto* pLogger = reentry::ReentryLogger::getInstance();
+    auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+    const ImVec4 warning(0.92f, 0.8f, 0.55f, 1.0f);
+
+    // SteamVR keeps this one, and it can also be changed there
+    static int lastFrame = -1; // read it again each time the page is opened
+    static bool canAutoLaunch = false, autoLaunch = false;
+    const int frame = ImGui::GetFrameCount();
+    const bool opened = lastFrame < 0 || lastFrame < frame - 1;
+    lastFrame = frame;
+    if (opened) {
+        canAutoLaunch = VRState::getInstance()->canAutoLaunch();
+        autoLaunch = VRState::getInstance()->isAutoLaunchEnabled();
+    }
+
+    ImGui::PushFont(ImGui::fonts::pHeading, ImGui::k_TITLE_FONT_SIZE * 1.3f);
+    ImGui::TextUnformatted("New quality of life features");
+    ImGui::PopFont();
+    ImGui::TextWrapped("Everything this version adds to the original Space Calibrator. Use what works for you and leave the rest off. With all of it off, it works like the original.");
+
+    buildDebugReportCard();
+
+    if (pManager->getCalibrationCount() > 0) {
+        auto& c = pManager->getCalibration(0);
+        ImGui::BeginDisabled(c.isCalibrating());
+        if (ImGui::Button("Turn everything off")) {
+            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = false;
+            pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = false;
+            pConfig->auto_launch_set_up = true;
+            if (autoLaunch)
+                VRState::getInstance()->setAutoLaunch(false);
+            lastFrame = -1;
+            if (pLogger) {
+                pLogger->settings.autoStart = false;
+                pLogger->saveSettings();
+                pLogger->stopRecording();
+            }
+            pManager->saveConfig();
+        }
+
+        ImGui::BeginCard("extras_tracking");
+        ImGui::TextHeading("Tracking (experimental)");
+        ImGui::TextWrappedDisabled("Only tested with a Steam Frame and Vive Trackers so far. If your trackers end up in the wrong place, turn these off and calibrate again.");
+
+        if (ImGui::CheckboxWithDescription("Hold base stations still", &c.holdBaseStations, "This fixes trackers that drift or hop while you play. It happens because SteamVR keeps changing its mind about where your base stations are. This keeps them where they were when you calibrated. If you move a base station, calibrate again. It replaces the automatic playspace jump fix while it's on."))
+            pManager->saveConfig();
+        ImGui::EndDisabled();
+        if (c.holdBaseStations) {
+            if (c.isContinuousCalibration())
+                ImGui::TextWrappedColored(warning, "Not working yet: turn off continuous calibration, then calibrate once.");
+            else if (c.stationReferences.empty())
+                ImGui::TextWrappedColored(warning, "Not working yet: calibrate once to start it.");
+            else
+                ImGui::Text("Holding %d base station(s).", (int)c.stationReferences.size());
+        }
+
+        bool changed = ImGui::CheckboxWithDescription("Fix the trackers after the headset sleeps", &c.realignAfterSleep, "This fixes all your trackers being in the wrong place after your headset sleeps. The headset can lose its place in the room, which moves everything by the same amount. Put it back on and stand upright for a few seconds, and your trackers move back.");
+        changed |= ImGui::CheckboxWithDescription("Fix the trackers after SteamVR restarts", &c.realignAfterRestart, "This fixes having to calibrate again every time you start SteamVR. The headset can come back with a different idea of where your room is, which leaves your trackers turned or off to the side. This compares your room boundary with last time and moves the trackers back by the same amount. Put your trackers on and stand upright for a few seconds.");
+        ImGui::BeginDisabled(!c.realignAfterSleep);
+        changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
+        ImGui::EndDisabled();
+        if (changed)
+            pManager->saveConfig();
+        if (c.realignAfterSleep || c.realignAfterRestart) {
+            ImGui::TextWrappedDisabled("The controllers buzz when the trackers were moved, and give a short tick if nothing needed fixing.");
+            if (c.isContinuousCalibration()) {
+                ImGui::TextDisabled("Not needed while continuous calibration is on.");
+            } else if (c.calibrationError != CalibrationError::None) {
+                ImGui::TextWrappedColored(warning, "Not working yet: calibrate once to start it.");
+            } else if (c.realigner.isStartingUp()) {
+                ImGui::TextWrapped("Comparing the room with last time. Put your trackers on and stand upright for a few seconds.");
+            } else {
+                switch (c.realigner.state()) {
+                case wake::State::Learning:
+                    ImGui::TextWrapped(!c.realignAfterSleep || c.realigner.hasLearnedEnough() ? "Ready." : "Learning where you wear your trackers, this takes about two minutes of standing and moving around.");
+                    break;
+                case wake::State::Asleep:
+                    ImGui::TextWrapped(c.realignAfterSleep ? "The headset is asleep." : "The headset slept, so the trackers may be off until SteamVR restarts.");
+                    break;
+                case wake::State::WaitingForPose:
+                    ImGui::TextWrapped(c.realignWithTPose ? "Stand upright. If the trackers are still off, hold a T-pose for two seconds." : "Stand upright for a few seconds.");
+                    break;
+                case wake::State::Refining:
+                    ImGui::TextWrapped("Moved the trackers back, fine-tuning while you move around.");
+                    break;
+                }
+            }
+        }
+        ImGui::EndCard();
+    }
+
+    bool changed = false;
+    ImGui::BeginCard("extras_calibration");
+    ImGui::TextHeading("Calibrating");
+    changed |= ImGui::CheckboxWithDescription("Stop calibrations that are stuck", &pConfig->stop_stuck_calibrations, "This fixes calibrations that never finish because a device isn't tracking. It stops after 30 seconds and tells you which device is the problem. Your previous calibration is kept.");
+    changed |= ImGui::CheckboxWithDescription("Progress bar fix", &pConfig->ignore_boundary_reloads, "SteamVR sometimes refreshes the room boundary partway through a calibration, and the original Space Calibrator took that as a reason to start over. With this on, it ignores the refresh and carries on.");
+    changed |= ImGui::CheckboxWithDescription("Wait for devices that turn on late", &pConfig->wait_for_late_devices, "This fixes your calibration not being used when the headset, controller or tracker turns on after Space Calibrator opens. It's applied as soon as all three are tracking, and stays saved while they're off.");
+    ImGui::EndCard();
+
+    ImGui::BeginCard("extras_app");
+    ImGui::TextHeading(LOCALE_GET("settings_startup").c_str());
+    ImGui::BeginDisabled(!canAutoLaunch);
+    if (ImGui::CheckboxWithDescription(LOCALE_GET("settings_auto_launch").c_str(), &autoLaunch, LOCALE_GET("settings_auto_launch_description").c_str())) {
+        VRState::getInstance()->setAutoLaunch(autoLaunch);
+        lastFrame = -1;
+    }
+    ImGui::EndDisabled();
+    changed |= ImGui::CheckboxWithDescription(LOCALE_GET("settings_start_minimized").c_str(), &pConfig->start_minimized, LOCALE_GET("settings_start_minimized_description").c_str());
+    ImGui::EndCard();
+
+    ImGui::BeginCard("extras_other");
+    ImGui::TextHeading("Advanced features");
+    if (pLogger && ImGui::CheckboxWithDescription("Toggle debugging", &pLogger->settings.autoStart, "This helps fix tracking problems by recording how everything moves to files on this PC. Turning it off stops the recording, and after two days the old files are deleted if file deletion is on.")) {
+        pLogger->onDebuggingToggled(currentTime);
+    }
+    if (pLogger && ImGui::CheckboxWithDescription("Toggle debug file deletion", &pLogger->settings.deleteOld, "This fixes debug files filling up your disk. Only the last two recordings are kept. Turn it off to keep the last ten. Recordings from before you had this feature are always kept."))
+        pLogger->saveSettings();
+    changed |= ImGui::CheckboxWithDescription("Show re-entry logger", &pConfig->show_reentry_logger, "This adds a page below About that shows what debugging records while you play. You don't need it to send a debug report. Hiding it doesn't turn debugging off.");
+    ImGui::EndCard();
+
+    if (changed)
+        ConfigurationManager::getInstance()->saveConfiguration();
+}
+
+void page_reentry_logger(double currentTime)
+{
+    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+        pReentryLogger->drawPage(currentTime);
+    }
+}
+
 void page_about(double currentTime)
 {
     const float k_SPACING = ImGui::GetStyle().ItemSpacing.y * 1.0f;
@@ -1529,6 +1769,7 @@ void page_about(double currentTime)
     ImGui::BulletText("ArticFox");
     ImGui::BulletText("hekky");
     ImGui::BulletText("pimaker");
+    ImGui::BulletText("Roxyboy123");
 
     ImGui::Dummy(ImVec2(0, k_SPACING));
 
@@ -1814,6 +2055,12 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .bIsAdvancedTab = false,
     }, // ICON_MS_CELL_TOWER
     {
+        .szLocaleKey = "tab_page_extras",
+        .szIcon = ICON_MS_TOGGLE_ON,
+        .fnDrawTab = page_extras,
+        .bIsAdvancedTab = false,
+    },
+    {
         .szLocaleKey = "tab_page_settings",
         .szIcon = ICON_MS_SETTINGS,
         .fnDrawTab = page_settings,
@@ -1837,8 +2084,14 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .fnDrawTab = page_about,
         .bIsAdvancedTab = false,
     },
+    {
+        .szLocaleKey = "tab_page_reentry_logger",
+        .szIcon = ICON_MS_TIMELINE,
+        .fnDrawTab = page_reentry_logger,
+        .bIsAdvancedTab = false,
+    },
 };
-constexpr size_t k_TAB_INDEX_LEARN = 5; // @NOTE: hardcoded- adjust if we add more
+constexpr size_t k_TAB_INDEX_LEARN = 6; // @NOTE: hardcoded- adjust if we add more
 constexpr size_t k_SIZE_SPACECAL_UI_TABS = sizeof(g_spaceCalUiTabs) / sizeof(g_spaceCalUiTabs[0]);
 
 inline bool verticalTab(const SpaceCalibratorVerticalTab_t& tabData, bool selected, const ImVec2& size)
@@ -1933,6 +2186,9 @@ inline void drawMainView(double currentTime)
 
     for (size_t i = 0; i < k_SIZE_SPACECAL_UI_TABS; ++i) {
         if (g_spaceCalUiTabs[i].bIsAdvancedTab && !g_state.bIsSettingsAdvanced) {
+            continue;
+        }
+        if (g_spaceCalUiTabs[i].fnDrawTab == page_reentry_logger && !ConfigurationManager::getInstance()->getConfiguration()->show_reentry_logger) {
             continue;
         }
         ImGui::PushID((int)i);
@@ -2064,6 +2320,7 @@ void drawInterface(bool isOverlay, double currentTime)
     drawMainView(currentTime);
 
     buildVersionInfo();
+    buildExperimentalQuestion();
     ImGui::End();
 
     // mouse cursor

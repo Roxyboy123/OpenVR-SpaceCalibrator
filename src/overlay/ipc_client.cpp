@@ -55,6 +55,15 @@ bool IpcClient::Connect()
         .dwSharedMemoryOffset = protocol::k_unSharedMemoryPoseSize + protocol::k_unSharedMemoryDeviceTransformSize,
     };
 
+    m_stationHoldOperation = {
+        .szIdentifier = "SpaceCalibratorNova_StationHold",
+        .dwSharedMemoryOffset = protocol::k_unSharedMemoryStationHoldOffset,
+    };
+
+    if (!ipc_server_register_operation(m_hIpc, &m_stationHoldOperation)) {
+        LOG_IPC_ERROR("Failed to register station hold shared memory operation!");
+    }
+
     if (!ipc_server_register_operation(m_hIpc, &m_poseDataOperation)) {
         LOG_IPC_ERROR("Failed to register pose data shared memory operation!");
     }
@@ -89,6 +98,15 @@ void IpcClient::SetDeviceTransform(protocol::Command_SetDeviceTransform_t device
     if (!ipc_server_write_shared_memory(m_hIpc, m_deviceTransformOperation, m_transforms, sizeof(m_transforms))) {
         LOG_IPC_ERROR("Tried updating device transform buffer, but operation is invalid!");
     }
+}
+bool IpcClient::SetStationHold(const protocol::SharedData_StationHold& stationHold)
+{
+    protocol::SharedData_StationHold data = stationHold;
+    if (!ipc_server_write_shared_memory(m_hIpc, m_stationHoldOperation, &data, sizeof(data))) {
+        LOG_IPC_ERROR("Tried updating station hold buffer, but operation is invalid!");
+        return false;
+    }
+    return true;
 }
 void IpcClient::SetAlignmentSpeed(protocol::Command_SetAlignmentSpeedParams_t alignmentParams)
 {

@@ -3,6 +3,8 @@
 #include "ipc_client.h"
 #include "openvr.h"
 #include "protocol.h"
+#include "station_hold.h"
+#include "wake_realign.h"
 #include "time_series.h"
 #include "vr_core.h"
 #include <deque>
@@ -36,8 +38,19 @@ constexpr int k_ROTATION_VARIANCE_SECOND_AXIS_RATIO = 3; // middle eigen value v
 constexpr double k_ROTATION_VARIANCE_DUPLICATE_DEGREES = 3.0; // the variance for what are considered duplicates in degrees
 constexpr int k_ROTATION_VARIANCE_MAX_DUPLICATES = 5; // maximum amount of duplicates for rotational variance
 
+constexpr double k_ROOM_SAVE_METERS = 0.01; // save the boundary again once it changed by this much
+constexpr double k_ROOM_INTERVAL_SEC = 4.0; // how often to look at the room boundary
+constexpr double k_ROOM_FAST_INTERVAL_SEC = 0.5; // while it's needed: around a sleep, a restart or a new calibration
 constexpr double k_METRIC_HISTORY_TIMESPAN = 60.0; // how much time in seconds we keep track of for the graphs
+constexpr double k_CALIBRATION_NOT_TRACKING_TIMEOUT_SEC = 30.0; // a standard calibration stops after this long without both devices tracking
 constexpr double k_WARN_DEVICE_NOT_TRACKING_INTERVAL_SEC = 5.0; // time in seconds between "Device isnt tracking" log msgs
+
+// why the last standard calibration stopped before finishing
+enum class CalibrationStopReason : uint8_t {
+    None,
+    ReferenceNotTracking,
+    TargetNotTracking,
+};
 
 enum class CalibrationState : uint8_t {
     // calibration is inactive
@@ -130,6 +143,20 @@ struct CalibrationErrorMetrics {
     TimeSeries<bool> calibrationApplied;
 };
 
+// where SteamVR thought a base station was when the calibration was made
+struct StationReference {
+    std::string serial;
+    station_hold::Frame frame;
+};
+
+// how two base stations sit relative to each other, learned while SteamVR runs. from < to
+struct LearnedStationLink {
+    std::string from;
+    std::string to;
+    station_hold::StationLink link;
+    double secondsRejected = 0.0; // in a row
+};
+
 class CalibrationManager;
 
 // An instance of the calibration algorithm, that handles collecting samples, and
@@ -163,6 +190,8 @@ public:
 
     // finds the device id given props, if and only if device id is invalid
     void assignTarget(CalibrationDevice& device);
+    // a device can connect before it tracks, and nothing else applies the calibration once it does
+    void applyWhenTracking(double currentTime);
     void tryAssigningTargets();
     // attempts to auto-detect devices
     void autoDetectDevices();
@@ -192,6 +221,12 @@ public:
         return state == CalibrationState::START || state == CalibrationState::SAMPLE;
     }
 
+    // whether trackers are being held to the saved base station poses. continuous calibration chases the live estimate, so the two don't mix
+    [[nodiscard]] inline const bool isStationHoldActive() const
+    {
+        return holdBaseStations && !stationReferences.empty() && !isContinuousCalibration();
+    }
+
     [[nodiscard]] inline const bool isValidCalibration() const
     {
         return calibrationError == CalibrationError::None;
@@ -212,8 +247,17 @@ public:
     bool calibrateMotionVectors = true; // if set to true, will apply calibrations to velocity and acceleration (and angular counterparts)
     bool autoFixPlayspaceJumps = true; // if set to true, attempts to auto-correct playspace jumps that occur
     bool enforceMinimumRotationVariance = true; // if set to true, enforces a minimum rotation variance threshold
+    bool realignAfterSleep = false; // if set to true, puts the trackers back after the headset slept
+    bool realignAfterRestart = false; // if set to true, does the same when SteamVR was restarted
+    bool realignWithTPose = false; // if set to true, a T-pose can do it when the room boundary can't
+    wake::Realigner realigner;
+    [[nodiscard]] bool canRealign() const;
+    void realignTick(double currentTime, double floor, const std::vector<Eigen::Vector3d>& room);
+    bool holdBaseStations = false; // if set to true, trackers use stationReferences instead of SteamVR's live estimate of where the base stations are
+    std::vector<StationReference> stationReferences; // the base station poses the current calibration was computed against. empty if it was made with holdBaseStations off
     CalibrationError calibrationError = CalibrationError::Unknown; // error state of the last calibration, to be used by ui
     CalibrationState state = CalibrationState::NONE;
+    CalibrationStopReason stopReason = CalibrationStopReason::None; // to be used by ui
     CalibrationSpeed calibrationSpeed = CalibrationSpeed::FAST;
 
     CalibrationDevice referenceDevice; // what we are calibrating to (ie this will become the ABSOLUTE ORIGIN)
@@ -230,6 +274,9 @@ public:
 
 private:
     Sample_t collectSample(double currentTime) const;
+    bool isDeviceTracking(const CalibrationDevice& device) const;
+    void stopNotTracking(); // ends a standard calibration whose devices aren't tracking. the previous calibration is kept
+    std::vector<StationReference> captureStationReferences() const;
     inline size_t getSampleCount() const { return (size_t)calibrationSpeed; }
     [[nodiscard]] inline size_t getMaxSampleHistorySize() const { return (size_t)calibrationSpeed * 5; }
 
@@ -277,6 +324,15 @@ private:
     bool isSampleVariedEnough(const Sample_t& newSample);
 
 private:
+    // the calibration as the realigner left it, to notice when something else changes it
+    Eigen::Quaterniond m_realignedRotation = Eigen::Quaterniond::Identity();
+    Eigen::Vector3d m_realignedTranslation = Eigen::Vector3d::Constant(NAN);
+    bool m_realignNeedsApply = false;
+    bool m_realignNeedsSave = false;
+    bool m_realignNeedsRoom = false; // the last boundary read may be older than the calibration
+    double m_lastApplyRetryTime = 0.0;
+    std::vector<Eigen::Vector3d> m_savedRoom;
+
     double m_lastTick = 0.0;
     double m_lastScan = 0.0;
     double m_lastLiveMetricTime = 0.0;
@@ -297,6 +353,7 @@ private:
     double m_lastNotTrackingTargetWarnTime = 0.0;
     double m_lastNotTrackingRefWarnTime = 0.0;
     double m_lastNoDevicesWarnTime = 0.0;
+    double m_lastBothTrackingTime = NAN; // NAN = new calibration run
 
     // for auto device detection
     int m_candidateScore = 0;
@@ -317,6 +374,7 @@ public: // @HACK: i just want something in the ui for now
 
 private:
     std::deque<Sample_t> m_sampleHistory; // used ONLY for RMS validation
+    std::vector<StationReference> m_pendingStationReferences; // for the calibration being sampled; replaces stationReferences once it's accepted
 
     friend class CalibrationManager;
 };
@@ -333,6 +391,11 @@ public:
 
     bool loadConfig();
     void saveConfig() const;
+    void updateStationLinks(double currentTime); // learns how the base stations sit relative to each other
+    void alignStations(std::vector<StationReference>& stations, size_t anchor) const; // uses that to place the others relative to the anchor
+    void updateStationHold(); // tells the driver which base station poses to hold trackers to, if that changed
+    void onHeadsetSleepChanged(); // the headset went to sleep or woke up
+    void updateRealignment(double currentTime); // fixes the trackers after that, if it's turned on
 
     // handles updating pending calibrations every frame
     void calibrationTick(const double currentTime);
@@ -345,6 +408,10 @@ public:
 
     [[nodiscard]] static inline CalibrationManager* getInstance() { return s_instance; }
     [[nodiscard]] inline ipc::IpcClient& getIpcClient() { return m_ipcClient; }
+    // puts the learned base station positions in the configuration, without saving it
+    void storeStationLinks() const;
+    // whether to read the room boundary now. assumes it's then read
+    bool takeRoomDue(double currentTime);
 
 private:
     double m_wantedUpdateInterval = 1.0;
@@ -360,6 +427,16 @@ private:
     VRState m_vrState;
 
     ipc::IpcClient m_ipcClient;
+    ipc::protocol::SharedData_StationHold m_sentStationHold = {};
+    bool m_hasSentStationHold = false;
+
+    [[nodiscard]] bool stationLinksChanged() const;
+    std::vector<LearnedStationLink> m_stationLinks;
+    double m_lastStationLinkTime = 0.0;
+    double m_lastStationLinkSaveTime = 0.0;
+    double m_realignBuzzUntil = 0.0;
+    std::vector<Eigen::Vector3d> m_room; // corners of the room boundary in the headset's own space
+    double m_lastRoomTime = -1e9;
 
     static CalibrationManager* s_instance;
     friend class ::ipc::IpcClient;

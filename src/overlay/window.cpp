@@ -1,10 +1,12 @@
 #include "window.h"
 #include "log.h"
 #include "platform.h"
+#include "configuration.h"
 #include "renderer/renderer.h"
 #include "stb_image.h"
 #include "user_interface.h"
 #include "util.h"
+#include "reentry_logger.h"
 #include "vr_core.h"
 
 #include <filesystem>
@@ -223,6 +225,11 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     ImGui::StyleColorsDark();
     SetupImGuiStyle();
 
+    // new users should see the question it asks first
+    const auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+    if (pConfig->start_minimized && pConfig->experimental_offered)
+        m_startupMinimizer.arm();
+
     return true;
 }
 
@@ -339,6 +346,14 @@ void Window::RunLoop()
 {
     VRState::getInstance()->updateVrState();
     CalibrationManager::getInstance()->init();
+    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+        pReentryLogger->init(glfwGetTime());
+    }
+    if (auto* pConfig = ConfigurationManager::getInstance()->getConfiguration(); !pConfig->auto_launch_set_up && VRState::getInstance()->canAutoLaunch()) {
+        // only once, so it stays off when someone turns it off
+        pConfig->auto_launch_set_up = VRState::getInstance()->isAutoLaunchEnabled() || VRState::getInstance()->setAutoLaunch(true);
+        ConfigurationManager::getInstance()->saveConfiguration();
+    }
 
     double lastFrameStartTime = glfwGetTime();
     bool bKeyboardOpen = false;
@@ -349,6 +364,9 @@ void Window::RunLoop()
         double time = glfwGetTime();
         VRState::getInstance()->updateVrState();
         CalibrationManager::getInstance()->calibrationTick(time);
+        if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+            pReentryLogger->tick(time);
+        }
 
         bool dashboardVisible = false;
         int width = 0, height = 0;
@@ -503,6 +521,9 @@ void Window::RunLoop()
             m_graphicsContext->renderDrawData(ImGui::GetDrawData(), ImVec4(0.0f, 0.0f, 0.0f, 1.0f));
             m_graphicsContext->present(m_windowWidth, m_windowHeight);
 
+            if (m_startupMinimizer.update(time, windowVisible, ImGui::IsAnyMouseDown()))
+                glfwIconifyWindow(m_glfwWindow);
+
             // update vr dashboard if viisble
             if (dashboardVisible) {
                 vr::Texture_t vrTexture = m_graphicsContext->getVRTexture();
@@ -535,6 +556,9 @@ void Window::RunLoop()
     }
 
     spacecal::cleanupInterface();
+    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+        pReentryLogger->shutdown();
+    }
     CalibrationManager::getInstance()->shutdown();
 }
 }

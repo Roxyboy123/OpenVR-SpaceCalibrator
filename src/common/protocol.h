@@ -109,8 +109,9 @@ enum Version_t {
     IPC_PROTOCOL_VER_3,
     IPC_PROTOCOL_VER_4,
     IPC_PROTOCOL_VER_5,
+    IPC_PROTOCOL_VER_6, // added SharedData_StationHold
 
-    IPC_PROTOCOL_CURRENT = IPC_PROTOCOL_VER_5,
+    IPC_PROTOCOL_CURRENT = IPC_PROTOCOL_VER_6,
 };
 
 enum CommandType_t : uint8_t {
@@ -219,8 +220,21 @@ struct SharedData_HmdMetadata {
     VD_HmdModel VD_hmdModel = VD_HmdModel_None;
 };
 
+// Base station poses to hold trackers to, see station_hold.h. Empty means use SteamVR's live estimate.
+constexpr uint32_t k_unMaxHeldStations = 16;
+struct SharedData_StationHold {
+    struct Station_t {
+        vr::HmdQuaternion_t rotation;
+        vr::HmdVector3d_t translation;
+    };
+    uint32_t unCount = 0;
+    uint32_t unPadding = 0;
+    Station_t stations[k_unMaxHeldStations] = {};
+};
+
 constexpr uint32_t k_unSharedMemoryPoseSize = vr::k_unMaxTrackedDeviceCount * sizeof(vr::DriverPose_t);
 constexpr uint32_t k_unSharedMemoryDeviceTransformSize = vr::k_unMaxTrackedDeviceCount * sizeof(protocol::Command_SetDeviceTransform_t);
-constexpr uint32_t k_unSharedMemoryElementSize = k_unSharedMemoryPoseSize + k_unSharedMemoryDeviceTransformSize + sizeof(SharedData_HmdMetadata);
+constexpr uint32_t k_unSharedMemoryStationHoldOffset = k_unSharedMemoryPoseSize + k_unSharedMemoryDeviceTransformSize + sizeof(SharedData_HmdMetadata);
+constexpr uint32_t k_unSharedMemoryElementSize = k_unSharedMemoryStationHoldOffset + sizeof(SharedData_StationHold);
 constexpr const char* k_szIpcIdentifier = "SPACE_CALIBRATOR_NOVA";
 }

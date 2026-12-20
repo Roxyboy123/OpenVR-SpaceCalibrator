@@ -6,6 +6,7 @@
 #include "platform.h"
 #include "configuration.h"
 #include "calibration.h"
+#include "reentry_logger.h"
 #include "localisation.h"
 #include "vr_core.h"
 #include "log.h"
@@ -116,6 +117,7 @@ int entry_point(int argc, char* argv[])
 
     // init calibration manager or else instance will be nullptr
     spacecal::CalibrationManager* pCalibrationManager = new spacecal::CalibrationManager;
+    spacecal::reentry::ReentryLogger* pReentryLogger = new spacecal::reentry::ReentryLogger;
 
     // load license text
     std::string szLicensesPath = (util::getSpaceCalibratorInstallDir() / "LICENSE").string();
@@ -140,8 +142,10 @@ int entry_point(int argc, char* argv[])
     theWindow->Shutdown();
     spacecal::bluetooth::shutdown_base_station_management();
     spacecal::renderer::shutdownRenderer();
+    pCalibrationManager->storeStationLinks();
     spacecal::ConfigurationManager::getInstance()->saveConfiguration();
 
+    delete pReentryLogger;
     delete pCalibrationManager;
     delete theWindow;
 

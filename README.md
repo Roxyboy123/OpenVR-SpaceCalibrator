@@ -1,75 +1,129 @@
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://github.com/hyblocker/OpenVR-SpaceCalibrator/blob/develop/.github/logo_light.png?raw=true">
-  <source media="(prefers-color-scheme: light)" srcset="https://github.com/hyblocker/OpenVR-SpaceCalibrator/blob/develop/.github/logo_dark.png?raw=true">
-  <img alt="Space Calibrator" src="https://github.com/hyblocker/OpenVR-SpaceCalibrator/blob/develop/.github/logo.png?raw=true">
-</picture>
+# Space Calibrator Nova: Auto Calibration fork
 
-This program is designed to allow you to synchronise multiple playspaces with one another in SteamVR. This fork of Space Calibrator (spacecal) also supports [continuous calibration](#continuous-calibration).
+**Version 2.0.2-beta-1**, built on Space Calibrator Nova 2.0.2-beta
 
-Continuous calibration is a tracking mode which automatically aligns playspaces together, using a tracker on the headset.
+Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
-This version of Space Calibrator 2.0 has been rewritten from the ground up for improved robustness, QOL improvements and less tracking issues, amongst others. For a list of differences compared with other versions, please see [the features list](#features)
+The usual fix is continuous calibration, which needs an extra tracker mounted on your headset. **This fork is for people who don't want to do that.** You calibrate once, and it keeps your trackers lined up after that.
 
-## Installing
+> [!IMPORTANT]
+> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s and two base stations. They are off until you turn them on. Reports from other setups are very welcome.
 
-### Steam
+## What it adds
 
-> [!NOTE]  
-> **Space Calibrator is also available on Steam.**
+Every feature below has its own switch on the **New features** page. Use what works for you and leave the rest off.
 
-You may find [Space Calibrator on Steam here](https://s.team/a/3368750).
+### Tracking (experimental, off by default)
 
-### From GitHub
+| Feature | What it fixes |
+| --- | --- |
+| **Hold base stations still** | Trackers that drift or hop while you play, because SteamVR keeps changing its mind about where your base stations are. |
+| **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. |
+| **Fix the trackers after SteamVR restarts** | Having to calibrate again every time you start SteamVR. |
+| **Also fix them with a T-pose** | Trackers that are still off after a sleep. Hold a T-pose for two seconds to line them up with your body. |
 
-To install Space Calibrator, please get the latest installer from the downloads page, and install it. Make sure that you have:
-- Installed [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
-- Installed SteamVR and run it at least once with a VR headset connected.
-- SteamVR is not running before you run the installer. If SteamVR is running the installer will not be able to install Space Calibrator correctly.
+The first time you open it, it asks whether you want to turn these on.
 
-## Calibration
+The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up in SteamVR.
 
-If you do not wish to use continuous calibration, you will have to use regular calibration. This means that every so often you will have to sync your headset's playspace with your tracker's playspace.
+### Calibration and startup (on by default)
 
-To calibrate:
-1. Copy the chaperone/guardian bounds from your HMD's play space
-   > You will only have to do this once. Connect your VR headset and start SteamVR. Then go to space calibrator's window (it will be minimised), and click the "Copy Chaperone" button.
+| Feature | What it fixes |
+| --- | --- |
+| **Stop calibrations that are stuck** | Calibrations that never finish because a device isn't tracking. It stops after 30 seconds and tells you which device is the problem. |
+| **Progress bar fix** | The progress bar starting over partway through a calibration. |
+| **Wait for devices that turn on late** | Your calibration not being used when a device turns on after Space Calibrator opens. |
+| **Open with SteamVR** | Having to open Space Calibrator yourself every time. |
+| **Start minimized** | The window getting in the way. It shows for 3 seconds, then moves to the taskbar. |
 
-2. Open the SteamVR dashboard. At the bottom, click on the Space Calibrator icon.
-3. In the Space Calibrator overlay, you'll see two lists at the top. On the left `Reference Space` column, select the controller you'll be calibrating along (e.g. Quest controller, Pico controller). On the right `Target Space`, select your SteamVR tracker (e.g. Vive Ultimate Tracker, Vive Tracker 3.0, Vive Ultimate Tracker). You can use the Identify button to make the controllers blink and tracker LEDs flash to see if you've selected the correct ones.
-4. Click the "Start calibration" button, and start calibrating.
+### Debugging (on by default)
 
-## Continuous Calibration
+Space Calibrator records how your devices move, so tracking problems can be found and fixed. The files stay on your PC, and only the last two recordings are kept. Nothing is ever sent automatically, and you can turn it off.
 
-> [!IMPORTANT]  
-> **A tracker attached on your headset is required for this.**
+### What stays the same
 
-To enable continuous calibration mode, first select your headset on the left column, then the tracker on your headset on the right column. Once you've done so, click `Start Calibration`, and click cancel. Then click `Continuous Calibration` to enable continuous calibration.
+Everything from the original is still here, including continuous calibration. It can't run at the same time as the tracking features, so turn those off if you want to use it.
 
-1. Start SteamVR with the VR headset you wish to use.
-2. Turn on **ONLY** the tracker which is attached on the VR headset.
-3. Select the VR headset and tracker and calibrate.
-4. Turn on your other devices.
-5. You should see them line up with you as you after moving around your playspace for a bit for an initial calibration.
+With every switch off, this works like the original 2.0.2 beta. The one change without a switch is on the Base Stations page: there's a Check Again button to search for a Bluetooth adapter again.
 
-## Features
+## What you need
 
-This version has been rewritten from scratch. It shares little code with the original repository but keeps similar ideas.
+- 64-bit Windows 10 or 11. The original also supports Linux, but this fork hasn't been tested on it.
+- SteamVR. The normal version is fine (tested with 2.19.7), and you don't need the SteamVR beta.
+- Space Calibrator installed from Steam. The normal version (1.5.1) is fine, and you don't need to switch to its beta.
+- The [Visual C++ Redistributable](https://aka.ms/vs/17/release/vc_redist.x64.exe).
+- Base station trackers, and a headset that uses a different tracking system.
 
-Major features:
-- The UI has been reworked substantially to improve UX. The goal is to reduce the need of tutorials and have the app explain how to calibrate and what one may do to improve calibrations directly in app rather than elsewhere.
-- Calibrations are now more streamlined. The calibration logic has been simplified to attempt minimising the chances of erroneous data being injected into a calibration sequence yielding poor calibrations.
-- Calibrations now require you to move around by default. The app will ignore data without enough movement to minimise the chances of poor calibrations arising due to a lack of movement.
-- Continuous calibration has been improved to reduce the frequency of mis-calibrations as much as possible.
-- Relative calibrations. The aim is to re-formulate how a calibration is stored so that it is now relative to your headset, meaning that if your headset drifts your trackers would along with it, hiding the drift entirely.
-- Made calibrating require a minimum amount of movement to ensure that a calibration is valid. This is to improve the success rate of most calibrations.
-- Robust logging. Logs are saved at `%APPDATA%/space-calibrator/logs` on Windows, and `~/.local/share/space-calibrator/logs` on Linux.
-- Settings are saved to a JSON file at `%APPDATA%/space-calibrator/config.json` on Windows, and `~/.local/share/space-calibrator/config.json` on Linux.
-- Linux support. The codebase can now be compiled for Linux x64 amd arm64. Official support assumes Steam Runtime 4, compatibility with other distributions is NOT guaranteed. This is not thoroughly tested but contributions / bug reports are appreciated.
-- Space Calibration now supports translations. The app will default to showing text in your system language, and you may override it from the Settings page. For guidance regarding contributing translations please see [TRANSLATING.md](https://github.com/hyblocker/OpenVR-SpaceCalibrator/blob/develop/TRANSLATING.md)
-- The UI renderer has been upgraded and now supports either OpenGL, DirectX11 (on Windows only) or Vulkan 1.3. The app will default to DirectX11 on Windows and Vulkan on Linux. This is to reduce issues for end users on buggy GPU drivers causing the app to fail to launch. You can override the renderer by passing `--renderer <opengl|dx11|vulkan>` as launch arguments.
-- Base Station management has been integrated into the app to allow you to control them without 3rd party software.
-- More things that aren't mentioned here.
+## Switching from regular Space Calibrator
 
-## Help
+This replaces the files in your Steam copy of Space Calibrator. The installer makes a backup first, so you can go back at any time.
 
-If you need help with setting up this program, please check the [wiki](https://github.com/pushrax/OpenVR-SpaceCalibrator/wiki), or join the [Discord server](https://discord.gg/ja3WgNjC3z).
+1. Close SteamVR and Space Calibrator.
+2. Download the zip from the [latest release](../../releases), then right-click it and choose **Extract All**.
+3. In the extracted folder, double-click **Install**. It finds Space Calibrator by itself, on any drive. If it can't, it asks you to choose the folder.
+4. Start SteamVR and open Space Calibrator. Choose whether to turn on the experimental features.
+5. Calibrate once, the normal way. The tracking features start working after that.
+
+Windows may warn you about the file, because it was downloaded and isn't signed. If you want to see what it does first, it's a short script that you can read [here](install/switch/switch.ps1).
+
+If Space Calibrator doesn't show up in SteamVR, open SteamVR's **Settings > Startup / Shutdown > Manage add-ons** and make sure it's on.
+
+**After a Steam update:** Steam can put the original files back when it updates Space Calibrator. If the New features page disappears, run **Install** again. Your settings are kept.
+
+## Going back to the original
+
+1. Close SteamVR and Space Calibrator.
+2. Double-click **Restore original** in the same folder.
+
+This puts back the files and settings from your backup, which is kept in `Documents\Space Calibrator backup`.
+
+<details>
+<summary><b>Doing it by hand instead</b></summary>
+
+**To switch**
+
+1. Close SteamVR and Space Calibrator.
+2. In Steam, right-click Space Calibrator and choose **Manage > Browse local files**. This opens a folder called `01spacecalibrator`.
+3. Copy that whole folder somewhere safe, such as your Documents.
+4. If you've used the Space Calibrator 2.0 beta, also copy the folder `%APPDATA%\space-calibrator`. That's where its settings are.
+5. Open the `01spacecalibrator` folder from the download, and copy everything in it into the folder Steam opened. Choose **Replace the files in the destination**.
+
+**To go back**
+
+1. Close SteamVR and Space Calibrator.
+2. Delete everything inside Steam's `01spacecalibrator` folder, then copy your backup into it.
+3. If you copied your `space-calibrator` settings folder, put that back too.
+
+**Without a backup:** delete everything inside Steam's `01spacecalibrator` folder. Then right-click Space Calibrator in Steam, choose **Properties > Installed Files**, and verify the files. Steam downloads the original again.
+
+</details>
+
+## Calibrating
+
+1. Open Space Calibrator from the SteamVR dashboard.
+2. On the left, choose the controller you'll hold. On the right, choose the tracker you'll hold against it.
+3. Hold the two firmly together, press **Standard Calibration**, and move them around until it finishes.
+
+Calibrate again if you move a base station.
+
+## Something not working?
+
+Please tell us, especially if your headset or trackers aren't the ones listed above. That's how this gets better for more setups.
+
+1. On the **New features** page, press **Save debug report** soon after the problem happens. It saves one zip file to your desktop.
+2. [Open an issue](../../issues). Say which headset and trackers you have, what went wrong and roughly when.
+3. Attach the zip.
+
+The zip contains your settings, logs, device serial numbers, the shape of your play area and how you moved while debugging was on. Your Windows user name is left out. Anyone can see what you attach to a GitHub issue.
+
+Please report problems with this fork here, and not to the original project.
+
+## Credits and licence
+
+This is a fork of [Space Calibrator by Hyblocker](https://github.com/hyblocker/OpenVR-SpaceCalibrator). All credit for Space Calibrator goes to Hyblocker, Justin Li and the other contributors. This fork only adds to their work, and it isn't made or supported by them.
+
+If you don't need these features, use the original. It's [on Steam](https://s.team/a/3368750).
+
+The fork's additions are by Roxyboy123.
+
+Released under the [MIT licence](LICENSE), the same as the original. See [NOTICE](NOTICE) for the licences of the libraries it uses.

@@ -83,6 +83,12 @@ void shutdownCurrentInstance();
 // message -> text in the dialog box
 void showMessageDialog(const std::string& title, const std::string& message);
 
+std::filesystem::path getDesktopDir();
+// compresses parent/name into an archive next to it, and returns that. empty if it failed
+std::filesystem::path compressFolder(const std::filesystem::path& parent, const std::string& name);
+// opens the folder a file is in, with the file selected where that's possible
+void showFileInFileBrowser(const std::filesystem::path& file);
+
 // opens the directory in the OS' file brower
 void launchDirInFileBrowser(const std::filesystem::path& szDirectory);
 // launches a url in the default web browser

@@ -216,6 +216,24 @@ void showMessageDialog(const std::string& title, const std::string& message)
     LOG_CRITICAL("Failed to display message dialog. Message was: {}", message);
 }
 
+std::filesystem::path getDesktopDir()
+{
+    const std::filesystem::path home = getEnvVariable("HOME");
+    std::error_code ec;
+    return std::filesystem::is_directory(home / "Desktop", ec) ? home / "Desktop" : home;
+}
+
+std::filesystem::path compressFolder(const std::filesystem::path& parent, const std::string& name)
+{
+    const std::filesystem::path archive = parent / (name + ".tar.gz");
+    return spawnProcess("tar", { "-czf", archive.string(), "-C", parent.string(), name }, true, true) ? archive : std::filesystem::path {};
+}
+
+void showFileInFileBrowser(const std::filesystem::path& file)
+{
+    launchDirInFileBrowser(file.parent_path());
+}
+
 void launchDirInFileBrowser(const std::filesystem::path& szDirectory)
 {
     spawnProcess("xdg-open", { szDirectory.string() }, false, true);

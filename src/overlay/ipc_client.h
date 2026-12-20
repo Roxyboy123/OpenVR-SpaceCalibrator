@@ -15,6 +15,7 @@ public:
 
     void SetDeviceTransform(protocol::Command_SetDeviceTransform_t deviceTransform);
     void SetAlignmentSpeed(protocol::Command_SetAlignmentSpeedParams_t alignmentParams);
+    bool SetStationHold(const protocol::SharedData_StationHold& stationHold);
     void ResetCalibration();
     void RequestVirtualDesktopProps();
     void PollPoses();
@@ -25,6 +26,7 @@ private:
     ::IpcOperation_t m_poseDataOperation;
     ::IpcOperation_t m_deviceTransformOperation;
     ::IpcOperation_t m_hmdMetaOperation;
+    ::IpcOperation_t m_stationHoldOperation;
 
     ipc::protocol::Command_SetDeviceTransform_t m_transforms[vr::k_unMaxTrackedDeviceCount] = {};
 

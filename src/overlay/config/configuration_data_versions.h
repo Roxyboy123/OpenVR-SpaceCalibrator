@@ -162,6 +162,23 @@ namespace spacecal {
                     bool hide_reference_tracker = false;
                 };
 
+                struct Point {
+                    double x = 0.0, y = 0.0, z = 0.0; // meters
+                };
+
+                struct StationReference {
+                    std::string serial;
+                    double x = 0.0, y = 0.0, z = 0.0; // pos, meters
+                    double qw = 1.0, qx = 0.0, qy = 0.0, qz = 0.0;
+                };
+
+                // where a base station is relative to another one, averaged over time
+                struct StationLink {
+                    std::string from;
+                    StationReference to;
+                    double seconds = 0.0;
+                };
+
                 struct Calibration_t {
                     bool is_active = false;
 
@@ -173,6 +190,12 @@ namespace spacecal {
 
                     bool calibrate_motion_vectors = true;
                     bool attempt_auto_fix_playspace_jumps = false; // @TODO: default to true whenever i fix it
+                    bool hold_base_stations = false; // experimental: keep base stations where they were at calibration time
+                    std::vector<StationReference> station_references; // where they were
+                    std::vector<Point> room_boundary; // corners in the headset's own space when the calibration was right
+                    bool realign_after_sleep = false; // experimental: after the headset sleeps, put the trackers back
+                    bool realign_after_restart = false; // experimental: same when SteamVR was restarted
+                    bool realign_with_t_pose = false; // experimental: when the room boundary can't tell, use a T-pose
                     bool enforce_minimum_rotation_variance = true;
                     uint64_t calibration_speed = 100;
 
@@ -191,8 +214,18 @@ namespace spacecal {
                 std::string ui_locale = "system";
                 bool advanced_settings = false;
                 bool ignore_stage_tracking_warning = false;
+                // everything this fork changes has a switch. with all of them off it behaves like the original. on by
+                // default, except for what's experimental
+                bool start_minimized = true;
+                bool stop_stuck_calibrations = true;
+                bool ignore_boundary_reloads = true;
+                bool show_reentry_logger = false; // only the page, it records either way
+                bool wait_for_late_devices = true;
+                bool auto_launch_set_up = false; // whether opening with SteamVR was turned on once. SteamVR keeps the switch
+                bool experimental_offered = false; // whether the question about the experimental features was answered
 
                 BaseStationManagementData base_stations;
+                std::vector<StationLink> station_links;
 
                 std::vector<Calibration_t> calibrations;
             };

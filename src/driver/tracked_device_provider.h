@@ -58,6 +58,7 @@ public:
     }
 
 private:
+    void holdBaseStation(vr::DriverPose_t& pose) const;
     void applyCalibrationToPose(vr::DriverPose_t& pose, vr::HmdQuaternion_t rotation, vr::HmdVector3d_t pos, double scale, bool calibrateMotionVecs);
     double getTransformRate(DeltaSize delta) const;
     DeltaSize getTransformDeltaSize(DeltaSize priorDelta, const Eigen::Vector3d& deviceWorldPos, const Pose_t& current, const Pose_t& target) const;
@@ -70,6 +71,7 @@ private:
     ipc::protocol::SharedData_HmdMetadata m_hmdMetaData = {};
 
     ipc::protocol::Command_SetDeviceTransform_t m_transforms[vr::k_unMaxTrackedDeviceCount] = {};
+    ipc::protocol::SharedData_StationHold m_stationHold = {};
     DeviceCalibration_t m_cachedCalibrations[vr::k_unMaxTrackedDeviceCount] = {}; // cache of calibrations for relative calibration
     vr::DriverPose_t m_poses[vr::k_unMaxTrackedDeviceCount] = {}; // raw poses
     LatencyEstimator m_latencyEstimator;

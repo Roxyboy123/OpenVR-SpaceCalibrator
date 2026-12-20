@@ -1,4 +1,5 @@
 #include "calibration.h"
+#include "reentry_logger.h"
 #include "config/configuration_data_versions.h"
 #include "configuration.h"
 #include "constants.h"
@@ -9,6 +10,7 @@
 #include "platform.h"
 #include "util.h"
 #include "vr_core.h"
+#include <algorithm>
 #include <cmath>
 #include <GLFW/glfw3.h>
 #include <math.h>
@@ -16,6 +18,23 @@
 namespace spacecal {
 
 CalibrationManager* CalibrationManager::s_instance = nullptr;
+
+constexpr double k_STATION_LINK_INTERVAL_SEC = 1.0;
+constexpr double k_STATION_LINK_SAVE_INTERVAL_SEC = 120.0; // and only if they changed
+constexpr double k_STATION_LINK_SAVE_METERS = 0.001;
+constexpr double k_STATION_LINK_SAVE_RAD = 0.05 * EIGEN_PI / 180.0;
+constexpr double k_STATION_LINK_SAVE_SECONDS = 600.0; // this much more data counts as a change too
+constexpr double k_STATION_LINK_RELEARN_SEC = 5.0 * 60.0; // disagreeing for this long means a station was moved
+
+static bool readStationFrame(vr::TrackedDeviceIndex_t index, station_hold::Frame& frame)
+{
+    const vr::DriverPose_t& pose = CalibrationManager::getInstance()->m_poses[index];
+    if (!pose.poseIsValid || pose.result != vr::ETrackingResult::TrackingResult_Running_OK)
+        return false;
+    frame.rot = Eigen::Quaterniond(pose.qWorldFromDriverRotation.w, pose.qWorldFromDriverRotation.x, pose.qWorldFromDriverRotation.y, pose.qWorldFromDriverRotation.z);
+    frame.pos = Eigen::Vector3d(pose.vecWorldFromDriverTranslation[0], pose.vecWorldFromDriverTranslation[1], pose.vecWorldFromDriverTranslation[2]);
+    return station_hold::isUsable(frame);
+}
 
 // Format mapping table. The rows must be in the exactly same order as Format enum members are defined.
 static const CalibrationErrorMapping c_calibrationErrorMapping[] = {
@@ -363,6 +382,8 @@ CalibrationError TrackingSystemCalibration::computeCalibrationOneshot(double cur
         calibrationError = bForceCalibration ? CalibrationError::None : eCalibrationError;
         calibratedRotation = computedRotation;
         calibratedTranslation = computedTranslation;
+        // a calibration is only valid together with the base station poses its samples were taken in
+        stationReferences = isContinuousCalibration() ? std::vector<StationReference> {} : m_pendingStationReferences;
 
         m_lastRmsError = rmsError;
         m_lastAxisVariance = axisVariance;
@@ -664,6 +685,24 @@ void TrackingSystemCalibration::updateLiveMetrics(double currentTime)
     errorMetrics.posOffset_rmsError.push(currentTime, k_METRIC_HISTORY_TIMESPAN, posOffset);
 }
 
+bool TrackingSystemCalibration::isDeviceTracking(const CalibrationDevice& device) const
+{
+    if (device.deviceId >= vr::k_unMaxTrackedDeviceCount)
+        return false;
+    const auto& pose = CalibrationManager::getInstance()->m_poses[device.deviceId];
+    return VRState::getInstance()->getVrDevice(device.deviceId).bIsConnected && pose.poseIsValid && pose.result == vr::ETrackingResult::TrackingResult_Running_OK;
+}
+
+void TrackingSystemCalibration::stopNotTracking()
+{
+    // blame the reference only if the target is fine, the target is the usual culprit
+    stopReason = isDeviceTracking(targetDevice) ? CalibrationStopReason::ReferenceNotTracking : CalibrationStopReason::TargetNotTracking;
+    state = CalibrationState::NONE;
+    wantedUpdateInterval = 1.0;
+    m_samples.clear();
+    LOG_CALIB_WARN("Stopping calibration, the {} device isn't tracking", stopReason == CalibrationStopReason::TargetNotTracking ? "target" : "reference");
+}
+
 Sample_t TrackingSystemCalibration::collectSample(double currentTime) const
 {
     vr::DriverPose_t reference, target;
@@ -699,6 +738,15 @@ Sample_t TrackingSystemCalibration::collectSample(double currentTime) const
         bIsTrackingOk = false;
     }
 
+    // sample in the same frame the driver will apply the calibration in
+    const bool holdPending = isCalibrating() && !m_pendingStationReferences.empty();
+    if (bIsTrackingOk && (holdPending || (!isCalibrating() && isStationHoldActive()))) {
+        std::vector<station_hold::Frame> frames;
+        for (const auto& station : holdPending ? m_pendingStationReferences : stationReferences)
+            frames.push_back(station.frame);
+        station_hold::holdPose(target, frames.data(), frames.size());
+    }
+
     if (!bIsTrackingOk) {
         return Sample_t { .isPoseValid = bIsTrackingOk };
     }
@@ -709,6 +757,34 @@ Sample_t TrackingSystemCalibration::collectSample(double currentTime) const
         .timestamp = currentTime,
         .isPoseValid = bIsTrackingOk
     };
+}
+
+std::vector<StationReference> TrackingSystemCalibration::captureStationReferences() const
+{
+    std::vector<StationReference> result;
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount && result.size() < ipc::protocol::k_unMaxHeldStations; i++) {
+        const auto device = VRState::getInstance()->getVrDevice(i);
+        if (device.eDeviceClass != vr::TrackedDeviceClass_TrackingReference || !device.bIsConnected || device.szTrackingSystemId != targetDevice.trackingSystem)
+            continue;
+        StationReference station;
+        station.serial = device.szSerial;
+        if (!readStationFrame(i, station.frame))
+            continue;
+        LOG_CALIB_INFO("Base station {} is at x={:.3f} y={:.3f} z={:.3f}", station.serial, station.frame.pos.x(), station.frame.pos.y(), station.frame.pos.z());
+        result.push_back(station);
+    }
+
+    // keep the station that sees the target where it is, and place the others relative to it
+    station_hold::Frame targetFrame;
+    if (targetDevice.deviceId < vr::k_unMaxTrackedDeviceCount && readStationFrame(targetDevice.deviceId, targetFrame)) {
+        std::vector<station_hold::Frame> frames;
+        for (const auto& station : result)
+            frames.push_back(station.frame);
+        const int anchor = station_hold::matchStation(targetFrame, frames.data(), frames.size());
+        if (anchor != station_hold::k_NO_MATCH)
+            CalibrationManager::getInstance()->alignStations(result, (size_t)anchor);
+    }
+    return result;
 }
 
 bool TrackingSystemCalibration::checkAndUpdateWorldFromDriver(const CalibrationDevice& device, Eigen::Quaterniond& lastRot, Eigen::Vector3d& lastTrans, Eigen::AffineCompact3d& outDelta) const
@@ -836,6 +912,7 @@ void TrackingSystemCalibration::clearCurrentCalibration()
     calibratedRotation = Eigen::Quaterniond::Identity();
     calibratedTranslation = Eigen::Vector3d::Zero();
     calibratedScale = 1.0;
+    stationReferences.clear();
 
     // commit it to show the user that the current calibration got nuked
     apply();
@@ -846,9 +923,19 @@ void TrackingSystemCalibration::start()
 {
     reset();
     state = CalibrationState::START;
+    stopReason = CalibrationStopReason::None;
+    m_lastBothTrackingTime = NAN;
     wantedUpdateInterval = 0.0;
     assignTarget(referenceDevice);
     assignTarget(targetDevice);
+
+    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance())
+        pReentryLogger->onCalibrationStarted();
+
+    m_pendingStationReferences = holdBaseStations ? captureStationReferences() : std::vector<StationReference> {};
+    if (holdBaseStations && m_pendingStationReferences.empty()) {
+        LOG_CALIB_WARN("No base stations are tracking, so this calibration can't hold them still");
+    }
 
     // update state
     const auto& hmdDevice = VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd);
@@ -859,6 +946,7 @@ void TrackingSystemCalibration::startContinuous()
 {
     reset();
     state = CalibrationState::CONTINUOUS_IDLE;
+    stopReason = CalibrationStopReason::None;
     wantedUpdateInterval = 0.0;
     assignTarget(referenceDevice);
     assignTarget(targetDevice);
@@ -926,6 +1014,17 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
     if ((currentTime - m_lastTick) < (1.0 / k_TICK_RATE_HZ))
         return;
 
+    // don't sit at the same progress forever when a device isn't tracking
+    const bool stopWhenStuck = ConfigurationManager::getInstance()->getConfiguration()->stop_stuck_calibrations;
+    if (stopWhenStuck && isCalibrating()) {
+        if (isnan(m_lastBothTrackingTime)) {
+            m_lastBothTrackingTime = currentTime;
+        } else if (currentTime - m_lastBothTrackingTime >= k_CALIBRATION_NOT_TRACKING_TIMEOUT_SEC) {
+            stopNotTracking();
+            return;
+        }
+    }
+
     // original code checks hmd specifically, we should check that the hmd and ref arent at 0 0 0
     // check that ref is not at origin
     if (hmdIsInReferenceTrackingSystem) {
@@ -951,8 +1050,13 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
         }
     }
 
+    // only counts when the positions above changed too, as a device can report a frozen pose as valid
+    if (isCalibrating() && isDeviceTracking(referenceDevice) && isDeviceTracking(targetDevice)) {
+        m_lastBothTrackingTime = currentTime;
+    }
+
     // detect playspace jumps and try auto-correcting for it.
-    if (autoFixPlayspaceJumps) {
+    if (autoFixPlayspaceJumps && !holdBaseStations) {
         if (checkWorldFromDriverJump()) {
             apply();
         }
@@ -1058,8 +1162,12 @@ void TrackingSystemCalibration::calibrationTick(const double currentTime)
         }
 
         if (!ok) {
-            if (state == CalibrationState::START)
-                state = CalibrationState::NONE;
+            if (state == CalibrationState::START) {
+                if (stopWhenStuck)
+                    stopNotTracking();
+                else
+                    state = CalibrationState::NONE;
+            }
             if (bLogCalibrationState) {
                 LOG_CALIB_ERROR("Aborting calibration!");
             }
@@ -1171,7 +1279,26 @@ void TrackingSystemCalibration::tryAssigningTargets()
 
         // update state
         hmdIsInReferenceTrackingSystem = hmdDevice.szTrackingSystemId == referenceDevice.trackingSystem;
+    } else if (ConfigurationManager::getInstance()->getConfiguration()->wait_for_late_devices && !referenceDevice.trackingSystem.empty() && VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd).szTrackingSystemId == referenceDevice.trackingSystem) {
+        // the headset can be the last one to connect
+        hmdIsInReferenceTrackingSystem = true;
     }
+}
+
+void TrackingSystemCalibration::applyWhenTracking(const double currentTime)
+{
+    if (isActive || !isValidCalibration() || state != CalibrationState::NONE || currentTime - m_lastApplyRetryTime < 1.0)
+        return;
+    m_lastApplyRetryTime = currentTime;
+    if (!ConfigurationManager::getInstance()->getConfiguration()->wait_for_late_devices || !devicesAreValid())
+        return;
+    for (const auto* device : { &referenceDevice, &targetDevice }) {
+        if (!CalibrationManager::getInstance()->m_poses[device->deviceId].poseIsValid)
+            return;
+    }
+    if (hmdIsInReferenceTrackingSystem && VRState::getInstance()->getVrDevice(vr::k_unTrackedDeviceIndex_Hmd).szTrackingSystemId != referenceDevice.trackingSystem)
+        return;
+    apply();
 }
 
 void TrackingSystemCalibration::autoDetectDevices()
@@ -1462,6 +1589,7 @@ void CalibrationManager::calibrationTick(const double currentTime)
         if (currentTime - m_lastIpcConnectionAttemptTime >= k_IPC_CONNECTION_RETRY_INTERVAL_SEC) {
             m_lastIpcConnectionAttemptTime = currentTime;
             if (m_ipcClient.Connect()) {
+                m_hasSentStationHold = false;
                 // initialise memory properly
                 m_ipcClient.RequestVirtualDesktopProps();
                 m_ipcClient.PollPoses();
@@ -1481,11 +1609,16 @@ void CalibrationManager::calibrationTick(const double currentTime)
 
     for (auto& calibration : m_calibrations) {
         calibration.calibrationTick(currentTime);
+        calibration.applyWhenTracking(currentTime);
         if (calibration.isActive || calibration.state != CalibrationState::NONE) {
             wantedInterval += calibration.wantedUpdateInterval;
             countedCalibrations++;
         }
     }
+
+    updateStationLinks(currentTime);
+    updateStationHold();
+    updateRealignment(currentTime);
 
     if (countedCalibrations > 0) {
         // @NOTE: is max better here?
@@ -1497,6 +1630,306 @@ void CalibrationManager::calibrationTick(const double currentTime)
     for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
         m_lastPoses[i].deviceIsConnected = VRState::getInstance()->getVrDevice(i).bIsConnected;
     }
+}
+
+void CalibrationManager::updateStationLinks(const double currentTime)
+{
+    const double elapsed = currentTime - m_lastStationLinkTime;
+    if (elapsed < k_STATION_LINK_INTERVAL_SEC)
+        return;
+    m_lastStationLinkTime = currentTime;
+    if (std::none_of(m_calibrations.begin(), m_calibrations.end(), [](const auto& c) { return c.holdBaseStations; }))
+        return;
+    const double seconds = std::min(elapsed, 2.0 * k_STATION_LINK_INTERVAL_SEC); // don't count time we weren't watching
+
+    std::vector<std::pair<StationReference, std::string>> stations; // and their tracking system
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        const auto device = VRState::getInstance()->getVrDevice(i);
+        StationReference station { device.szSerial, {} };
+        if (device.eDeviceClass == vr::TrackedDeviceClass_TrackingReference && device.bIsConnected && !device.szSerial.empty() && readStationFrame(i, station.frame))
+            stations.emplace_back(station, device.szTrackingSystemId);
+    }
+
+    for (const auto& a : stations) {
+        for (const auto& b : stations) {
+            const std::string& from = a.first.serial;
+            const std::string& to = b.first.serial;
+            if (a.second != b.second || !(from < to))
+                continue;
+            auto it = std::find_if(m_stationLinks.begin(), m_stationLinks.end(), [&](const auto& l) { return l.from == from && l.to == to; });
+            if (it == m_stationLinks.end()) {
+                m_stationLinks.push_back(LearnedStationLink { from, to });
+                it = m_stationLinks.end() - 1;
+            }
+            if (station_hold::updateLink(it->link, a.first.frame, b.first.frame, seconds)) {
+                it->secondsRejected = 0.0;
+            } else if ((it->secondsRejected += seconds) >= k_STATION_LINK_RELEARN_SEC) {
+                LOG_CALIB_INFO("Base station {} or {} seems to have been moved, learning their positions again", from, to);
+                it->link = {};
+                it->secondsRejected = 0.0;
+            }
+        }
+    }
+
+    if (stations.size() > 1 && currentTime - m_lastStationLinkSaveTime >= k_STATION_LINK_SAVE_INTERVAL_SEC) {
+        m_lastStationLinkSaveTime = currentTime;
+        if (stationLinksChanged()) {
+            storeStationLinks();
+            if (spacecal::ConfigurationManager::getInstance()->saveConfiguration() != ConfigurationError::Ok) {
+                LOG_WARNING("Failed to save the base station positions");
+            }
+        }
+    }
+}
+
+void CalibrationManager::alignStations(std::vector<StationReference>& stations, const size_t anchor) const
+{
+    const StationReference& first = stations[anchor];
+    for (size_t i = 0; i < stations.size(); i++) {
+        if (i == anchor)
+            continue;
+        StationReference& second = stations[i];
+        for (const auto& learned : m_stationLinks) {
+            const bool forward = learned.from == first.serial && learned.to == second.serial;
+            if (!forward && !(learned.from == second.serial && learned.to == first.serial))
+                continue;
+            const Eigen::Vector3d before = second.frame.pos;
+            if (station_hold::applyLink(forward ? learned.link : station_hold::reversed(learned.link), first.frame, second.frame)) {
+                LOG_CALIB_INFO("Base station {} placed {:.1f} cm from SteamVR's current estimate, using {:.0f} minutes of data", second.serial, 100.0 * (second.frame.pos - before).norm(), learned.link.seconds / 60.0);
+            } else {
+                LOG_CALIB_INFO("Base station {} left at SteamVR's current estimate, have {:.0f} minutes of data", second.serial, learned.link.seconds / 60.0);
+            }
+        }
+    }
+}
+
+bool CalibrationManager::stationLinksChanged() const
+{
+    const auto& saved = spacecal::ConfigurationManager::getInstance()->getConfiguration()->station_links;
+    return std::any_of(m_stationLinks.begin(), m_stationLinks.end(), [&](const auto& l) {
+        if (l.link.seconds <= 0.0)
+            return false;
+        const auto it = std::find_if(saved.begin(), saved.end(), [&](const auto& s) { return s.from == l.from && s.to.serial == l.to; });
+        if (it == saved.end())
+            return true;
+        const auto& f = l.link.relative;
+        return (f.pos - Eigen::Vector3d(it->to.x, it->to.y, it->to.z)).norm() > k_STATION_LINK_SAVE_METERS
+            || f.rot.angularDistance(Eigen::Quaterniond(it->to.qw, it->to.qx, it->to.qy, it->to.qz)) > k_STATION_LINK_SAVE_RAD
+            || l.link.seconds - it->seconds >= k_STATION_LINK_SAVE_SECONDS
+            || (l.link.seconds >= station_hold::k_LINK_MIN_SECONDS && it->seconds < station_hold::k_LINK_MIN_SECONDS);
+    });
+}
+
+void CalibrationManager::storeStationLinks() const
+{
+    auto& saved = spacecal::ConfigurationManager::getInstance()->getConfiguration()->station_links;
+    saved.clear();
+    for (const auto& l : m_stationLinks) {
+        const auto& f = l.link.relative;
+        if (l.link.seconds > 0.0)
+            saved.push_back({ l.from, { l.to, f.pos.x(), f.pos.y(), f.pos.z(), f.rot.w(), f.rot.x(), f.rot.y(), f.rot.z() }, l.link.seconds });
+    }
+}
+
+void CalibrationManager::onHeadsetSleepChanged()
+{
+    for (auto& calibration : m_calibrations)
+        calibration.realigner.onSleep();
+}
+
+bool TrackingSystemCalibration::canRealign() const
+{
+    return (realignAfterSleep || realignAfterRestart) && hmdIsInReferenceTrackingSystem && state == CalibrationState::NONE && calibrationError == CalibrationError::None;
+}
+
+void TrackingSystemCalibration::realignTick(const double currentTime, const double floor, const std::vector<Eigen::Vector3d>& room)
+{
+    realigner.options = { realignAfterSleep, realignAfterRestart, realignWithTPose };
+    if (!canRealign()) {
+        if (!realignAfterSleep && !realignAfterRestart)
+            realigner.reset();
+        return;
+    }
+    // anything else that changed the calibration makes what it learned useless
+    if (!m_realignedRotation.isApprox(calibratedRotation, 1e-9) || !m_realignedTranslation.isApprox(calibratedTranslation, 1e-9)) {
+        realigner.reset();
+        m_realignedRotation = calibratedRotation;
+        m_realignedTranslation = calibratedTranslation;
+        m_realignNeedsApply = false;
+        m_realignNeedsRoom = true;
+    }
+
+    std::vector<station_hold::Frame> stations;
+    if (isStationHoldActive()) {
+        for (const auto& station : stationReferences)
+            stations.push_back(station.frame);
+    }
+
+    wake::Snapshot now;
+    now.time = currentTime;
+    now.floor = floor;
+    if (!m_realignNeedsRoom)
+        now.room = room;
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        vr::DriverPose_t pose = CalibrationManager::getInstance()->m_poses[i];
+        if (!pose.poseIsValid || pose.result != vr::ETrackingResult::TrackingResult_Running_OK)
+            continue;
+        const auto device = VRState::getInstance()->getVrDevice(i);
+        if (!device.bIsConnected)
+            continue;
+        const bool isTarget = device.szTrackingSystemId == targetDevice.trackingSystem;
+        if (i == vr::k_unTrackedDeviceIndex_Hmd) {
+            const Pose_t p(pose);
+            const auto& q = pose.qDriverFromHeadRotation;
+            const auto& v = pose.vecDriverFromHeadTranslation;
+            now.head = wake::Pose { Eigen::Quaterniond(p.rot) * Eigen::Quaterniond(q.w, q.x, q.y, q.z), p.trans + p.rot * Eigen::Vector3d(v[0], v[1], v[2]) };
+        } else if (device.eDeviceClass == vr::TrackedDeviceClass_Controller && !isTarget) {
+            if (device.eControllerRole == vr::TrackedControllerRole_LeftHand)
+                now.leftHand = Pose_t(pose).trans;
+            else if (device.eControllerRole == vr::TrackedControllerRole_RightHand)
+                now.rightHand = Pose_t(pose).trans;
+        } else if (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker && isTarget) {
+            if (!stations.empty())
+                station_hold::holdPose(pose, stations.data(), stations.size());
+            const Pose_t p(pose);
+            now.trackers[device.szSerial] = { calibratedRotation * Eigen::Quaterniond(p.rot), calibratedRotation * (calibratedScale * p.trans) + calibratedTranslation };
+        }
+    }
+
+    if (const auto correction = realigner.update(now)) {
+        calibratedRotation = (correction->rotation() * calibratedRotation).normalized();
+        calibratedTranslation = correction->apply(calibratedTranslation);
+        m_realignedRotation = calibratedRotation;
+        m_realignedTranslation = calibratedTranslation;
+        m_realignNeedsApply = true;
+        if (realigner.lastEvent() == wake::Event::Realigned || realigner.lastEvent() == wake::Event::RoomRealigned) {
+            LOG_CALIB_INFO("After the headset slept: turned the trackers {:.1f} degrees, moved them ({:.3f} {:.3f} {:.3f}) m", correction->turn * 180.0 / EIGEN_PI, correction->shift.x(), correction->shift.y(), correction->shift.z());
+        }
+    }
+    if (m_realignNeedsApply) {
+        apply();
+        m_realignNeedsApply = !isActive; // one of the devices isn't tracking right now
+    }
+}
+
+bool CalibrationManager::takeRoomDue(const double currentTime)
+{
+    bool wanted = false, fast = false;
+    for (const auto& c : m_calibrations) {
+        wanted |= c.canRealign();
+        fast |= c.canRealign() && (c.m_realignNeedsRoom || c.realigner.needsRoom());
+    }
+    if (!wanted || currentTime - m_lastRoomTime < (fast ? k_ROOM_FAST_INTERVAL_SEC : k_ROOM_INTERVAL_SEC))
+        return false;
+    m_lastRoomTime = currentTime;
+    for (auto& c : m_calibrations)
+        c.m_realignNeedsRoom = false;
+    return true;
+}
+
+void CalibrationManager::updateRealignment(const double currentTime)
+{
+    if (!vr::VRSystem())
+        return;
+    if (currentTime < m_realignBuzzUntil) {
+        for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+            if (VRState::getInstance()->getVrDevice(i).eDeviceClass == vr::TrackedDeviceClass_Controller)
+                vr::VRSystem()->TriggerHapticPulse(i, 0, 3000);
+        }
+    }
+
+    const Pose_t standing(vr::VRSystem()->GetRawZeroPoseToStandingAbsoluteTrackingPose());
+    const double floor = -standing.trans.y();
+    if (takeRoomDue(currentTime)) {
+        m_room.clear();
+        uint32_t count = 0;
+        if (auto* pSetup = vr::VRChaperoneSetup()) {
+            pSetup->GetLiveCollisionBoundsInfo(nullptr, &count);
+            std::vector<vr::HmdQuad_t> walls(count);
+            if (count > 0 && pSetup->GetLiveCollisionBoundsInfo(walls.data(), &count)) {
+                for (size_t i = 0; i < std::min<size_t>(walls.size(), count); i++) {
+                    const auto& v = walls[i].vCorners[0].v;
+                    m_room.push_back(standing.rot.transpose() * (Eigen::Vector3d(v[0], v[1], v[2]) - standing.trans));
+                }
+                // SteamVR makes up a 1 m square while it doesn't know the room
+                const bool madeUp = count == 4 && std::all_of(walls.begin(), walls.end(), [](const auto& w) { return std::abs(std::abs(w.vCorners[0].v[0]) - 0.5f) < 0.001f && std::abs(std::abs(w.vCorners[0].v[2]) - 0.5f) < 0.001f; });
+                if (madeUp)
+                    m_room.clear();
+            }
+        }
+    }
+    for (auto& calibration : m_calibrations) {
+        calibration.realignTick(currentTime, floor, m_room);
+        if (calibration.canRealign()) {
+            const auto& room = calibration.realigner.room();
+            const auto& saved = calibration.m_savedRoom;
+            const bool sameRoom = room.size() == saved.size() && std::equal(room.begin(), room.end(), saved.begin(), [](const auto& a, const auto& b) { return (a - b).norm() < k_ROOM_SAVE_METERS; });
+            if (!room.empty() && !sameRoom)
+                calibration.m_realignNeedsSave = true;
+            // an inactive calibration would be saved as if there was none
+            if (calibration.m_realignNeedsSave && calibration.isActive && !calibration.m_realignNeedsApply) {
+                calibration.m_realignNeedsSave = false;
+                calibration.m_savedRoom = room;
+                saveConfig();
+            }
+        }
+        const char* what = nullptr;
+        switch (calibration.realigner.lastEvent()) {
+        case wake::Event::Waiting:
+            what = "waiting_for_t_pose";
+            break;
+        case wake::Event::NotNeeded:
+            what = "trackers_look_fine";
+            m_realignBuzzUntil = currentTime + 0.15; // short, so it's clear that it checked
+            break;
+        case wake::Event::SlightlyOff:
+            what = "slightly_off";
+            break;
+        case wake::Event::RoomRealigned:
+            what = "realigned_with_boundary";
+            m_realignBuzzUntil = currentTime + 0.5;
+            break;
+        case wake::Event::Realigned:
+            what = "realigned";
+            m_realignBuzzUntil = currentTime + 0.5;
+            break;
+        case wake::Event::Refined:
+            what = "refined";
+            break;
+        default:
+            continue;
+        }
+        if (!calibration.canRealign())
+            continue;
+        LOG_CALIB_INFO("Realign after sleep: {}", what);
+        if (auto* pReentryLogger = reentry::ReentryLogger::getInstance())
+            pReentryLogger->noteEvent("realign", what);
+        if (calibration.realigner.lastEvent() == wake::Event::RoomRealigned || calibration.realigner.lastEvent() == wake::Event::Realigned || calibration.realigner.lastEvent() == wake::Event::Refined)
+            calibration.m_realignNeedsSave = true;
+    }
+}
+
+void CalibrationManager::updateStationHold()
+{
+    ipc::protocol::SharedData_StationHold hold = {};
+    for (const auto& calibration : m_calibrations) {
+        if (!calibration.isStationHoldActive())
+            continue;
+        for (const auto& station : calibration.stationReferences) {
+            if (hold.unCount >= ipc::protocol::k_unMaxHeldStations)
+                break;
+            hold.stations[hold.unCount].rotation = eigenAsVrQuat(station.frame.rot);
+            hold.stations[hold.unCount].translation = eigenAsVrVec3d(station.frame.pos);
+            hold.unCount++;
+        }
+    }
+    if (m_hasSentStationHold && memcmp(&hold, &m_sentStationHold, sizeof(hold)) == 0)
+        return;
+    if (!m_ipcClient.SetStationHold(hold))
+        return; // driver was busy, try again next tick
+    m_sentStationHold = hold;
+    m_hasSentStationHold = true;
+    LOG_CALIB_INFO("Holding {} base station(s) still", hold.unCount);
 }
 
 void CalibrationManager::apply()
@@ -1521,13 +1954,29 @@ size_t CalibrationManager::getCalibrationCount() const
 
 const double CalibrationManager::getWantedUpdateInterval() const
 {
-    return m_wantedUpdateInterval;
+    double interval = m_wantedUpdateInterval;
+    for (const auto& calibration : m_calibrations) {
+        if (calibration.canRealign())
+            interval = std::min(interval, calibration.realigner.wantedUpdateInterval());
+    }
+    if (const auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+        interval = std::min(interval, pReentryLogger->getWantedUpdateInterval());
+    }
+    return interval;
 }
 
 bool CalibrationManager::loadConfig()
 {
     using namespace spacecal::config::versioned;
     const Configuration* pConfig = spacecal::ConfigurationManager::getInstance()->getConfiguration();
+
+    m_stationLinks.clear();
+    for (const auto& saved : pConfig->station_links) {
+        const auto& to = saved.to;
+        LearnedStationLink learned { saved.from, to.serial, { { Eigen::Quaterniond(to.qw, to.qx, to.qy, to.qz), Eigen::Vector3d(to.x, to.y, to.z) }, std::min(saved.seconds, station_hold::k_LINK_MAX_SECONDS) } };
+        if (station_hold::isUsable(learned.link.relative) && learned.link.seconds > 0.0)
+            m_stationLinks.push_back(learned);
+    }
 
     // no calibrations found
     if (pConfig->calibrations.size() == 0) {
@@ -1577,6 +2026,27 @@ bool CalibrationManager::loadConfig()
         this->m_calibrations[i].calibrateMotionVectors = pConfig->calibrations[i].calibrate_motion_vectors;
         this->m_calibrations[i].autoFixPlayspaceJumps = pConfig->calibrations[i].attempt_auto_fix_playspace_jumps;
         this->m_calibrations[i].enforceMinimumRotationVariance = pConfig->calibrations[i].enforce_minimum_rotation_variance;
+
+        this->m_calibrations[i].holdBaseStations = pConfig->calibrations[i].hold_base_stations;
+        this->m_calibrations[i].realignAfterSleep = pConfig->calibrations[i].realign_after_sleep;
+        this->m_calibrations[i].realignAfterRestart = pConfig->calibrations[i].realign_after_restart;
+        this->m_calibrations[i].realignWithTPose = pConfig->calibrations[i].realign_with_t_pose;
+        std::vector<Eigen::Vector3d> room;
+        for (const auto& p : pConfig->calibrations[i].room_boundary)
+            room.emplace_back(p.x, p.y, p.z);
+        this->m_calibrations[i].m_savedRoom = room;
+        this->m_calibrations[i].m_realignedRotation = this->m_calibrations[i].calibratedRotation;
+        this->m_calibrations[i].m_realignedTranslation = this->m_calibrations[i].calibratedTranslation;
+        this->m_calibrations[i].realigner.reset();
+        if (this->m_calibrations[i].realignAfterRestart)
+            this->m_calibrations[i].realigner.startFrom(std::move(room));
+
+        this->m_calibrations[i].stationReferences.clear();
+        for (const auto& saved : pConfig->calibrations[i].station_references) {
+            StationReference station { saved.serial, { Eigen::Quaterniond(saved.qw, saved.qx, saved.qy, saved.qz), Eigen::Vector3d(saved.x, saved.y, saved.z) } };
+            if (station_hold::isUsable(station.frame))
+                this->m_calibrations[i].stationReferences.push_back(station);
+        }
     }
 
     return true;
@@ -1591,7 +2061,8 @@ void CalibrationManager::saveConfig() const
     pConfig->calibrations.resize(this->m_calibrations.size());
 
     for (size_t i = 0; i < pConfig->calibrations.size(); i++) {
-        pConfig->calibrations[i].is_active = this->m_calibrations[i].isActive;
+        // also while its devices are off, or saving a setting then would throw the calibration away
+        pConfig->calibrations[i].is_active = this->m_calibrations[i].isActive || (pConfig->wait_for_late_devices && this->m_calibrations[i].isValidCalibration());
 
         // copy device props
         pConfig->calibrations[i].target_device.model = this->m_calibrations[i].targetDevice.deviceModel;
@@ -1625,6 +2096,19 @@ void CalibrationManager::saveConfig() const
         pConfig->calibrations[i].calibrate_motion_vectors = this->m_calibrations[i].calibrateMotionVectors;
         pConfig->calibrations[i].attempt_auto_fix_playspace_jumps = this->m_calibrations[i].autoFixPlayspaceJumps;
         pConfig->calibrations[i].enforce_minimum_rotation_variance = this->m_calibrations[i].enforceMinimumRotationVariance;
+
+        pConfig->calibrations[i].hold_base_stations = this->m_calibrations[i].holdBaseStations;
+        pConfig->calibrations[i].realign_after_sleep = this->m_calibrations[i].realignAfterSleep;
+        pConfig->calibrations[i].realign_after_restart = this->m_calibrations[i].realignAfterRestart;
+        pConfig->calibrations[i].realign_with_t_pose = this->m_calibrations[i].realignWithTPose;
+        pConfig->calibrations[i].room_boundary.clear();
+        for (const auto& p : this->m_calibrations[i].realigner.room())
+            pConfig->calibrations[i].room_boundary.push_back({ p.x(), p.y(), p.z() });
+        pConfig->calibrations[i].station_references.clear();
+        for (const auto& station : this->m_calibrations[i].stationReferences) {
+            const auto& f = station.frame;
+            pConfig->calibrations[i].station_references.push_back({ station.serial, f.pos.x(), f.pos.y(), f.pos.z(), f.rot.w(), f.rot.x(), f.rot.y(), f.rot.z() });
+        }
     }
 
     ConfigurationError err = spacecal::ConfigurationManager::getInstance()->saveConfiguration();

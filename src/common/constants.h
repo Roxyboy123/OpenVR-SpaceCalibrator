@@ -8,7 +8,11 @@ constexpr const char* c_SPACE_CALIBRATOR_STEAM_APP_ID = "3368750";
 constexpr const char* c_STEAMVR_STEAM_APP_ID = "250820";
 
 // @NOTE: you may see this version referred to as Nova across the code-base. Nova was the internal codename for this version of the app.
-#define SPACECAL_VERSION_STRING "v2.0.2-BETA"
+#define SPACECAL_VERSION_STRING "v2.0.2-beta-1"
+
+// where people can report problems with this fork. @TODO: fill in when it's published, such as
+// "https://github.com/<owner>/<repo>/issues/new". without it there's no button that opens it
+#define SPACECAL_FORK_ISSUES_URL "https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/issues"
 
 #ifndef M_PI
 #define M_PI 3.1415926535

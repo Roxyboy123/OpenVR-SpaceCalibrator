@@ -2,6 +2,7 @@
 
 #include "interface_hook_injector.h"
 #include "log.h"
+#include "station_hold.h"
 #include "util.h"
 #include "virtual_desktop.h"
 #include "vrmath.h"
@@ -317,11 +318,26 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
                 transform.calibrateMotionVecs());
         } else {
             // classic world-space application
+            holdBaseStation(modifiedPose);
             applyCalibrationToPose(modifiedPose, transform.rotation, transform.translation, transform.scale, transform.calibrateMotionVecs());
         }
     }
 
     return true;
+}
+
+// undoes SteamVR moving its estimate of the base station this pose was measured from, if the overlay asked for that
+void ServerTrackedDeviceProvider::holdBaseStation(vr::DriverPose_t& pose) const
+{
+    const uint32_t count = std::min(m_stationHold.unCount, ipc::protocol::k_unMaxHeldStations);
+    if (count == 0)
+        return;
+    station_hold::Frame references[ipc::protocol::k_unMaxHeldStations];
+    for (uint32_t i = 0; i < count; i++) {
+        references[i].rot = eigenFromHmdQuat(m_stationHold.stations[i].rotation);
+        references[i].pos = eigenVecFromHmdVec(m_stationHold.stations[i].translation.v);
+    }
+    station_hold::holdPose(pose, references, count);
 }
 
 void ServerTrackedDeviceProvider::applyCalibrationToPose(vr::DriverPose_t& pose, vr::HmdQuaternion_t rotation, vr::HmdVector3d_t pos, double scale, bool calibrateMotionVecs)

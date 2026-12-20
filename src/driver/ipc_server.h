@@ -29,6 +29,7 @@ private:
     ::IpcOperation_t m_poseDataOperation;
     ::IpcOperation_t m_deviceTransformOperation;
     ::IpcOperation_t m_hmdMetaOperation;
+    ::IpcOperation_t m_stationHoldOperation;
     spacecal::ServerTrackedDeviceProvider* m_driver = nullptr;
 
     static const ::IpcFunction_t m_funcs[];

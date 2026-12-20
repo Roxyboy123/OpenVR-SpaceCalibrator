@@ -48,6 +48,7 @@ namespace bluetooth {
     };
 
     bool is_bluetooth_available();
+    void request_base_station_rescan(); // looks for Bluetooth adapters and base stations again, without blocking
     bool init_base_station_management();
     bool shutdown_base_station_management();
     size_t get_base_station_count();

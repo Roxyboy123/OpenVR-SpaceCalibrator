@@ -1,4 +1,5 @@
 #include "vr_core.h"
+#include "reentry_logger.h"
 #include "base_station_management.h"
 #include "calibration.h"
 #include "configuration.h"
@@ -119,6 +120,29 @@ bool VRState::init()
         ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_turn_on_during_startup;
 
     m_bIsSteamVrAvailable = true;
+    return true;
+}
+
+bool VRState::canAutoLaunch() const
+{
+    return m_bIsSteamVrAvailable && vr::VRApplications() && vr::VRApplications()->IsApplicationInstalled(c_OPENVR_APPLICATION_KEY);
+}
+
+bool VRState::isAutoLaunchEnabled() const
+{
+    return canAutoLaunch() && vr::VRApplications()->GetApplicationAutoLaunch(c_OPENVR_APPLICATION_KEY);
+}
+
+bool VRState::setAutoLaunch(const bool enabled) const
+{
+    if (!canAutoLaunch())
+        return false;
+    const vr::EVRApplicationError err = vr::VRApplications()->SetApplicationAutoLaunch(c_OPENVR_APPLICATION_KEY, enabled);
+    if (err != vr::VRApplicationError_None) {
+        LOG_OPENVR_WARN("Failed to change auto launch, got {}", vr::VRApplications()->GetApplicationsErrorNameFromEnum(err));
+        return false;
+    }
+    LOG_OPENVR_INFO("Auto launch with SteamVR: {}", enabled);
     return true;
 }
 
@@ -276,6 +300,9 @@ void VRState::updateVrState()
 
     vr::VREvent_t vrEvent = {};
     while (vr::VRSystem()->PollNextEvent(&vrEvent, sizeof(vrEvent))) {
+        if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
+            pReentryLogger->onVrEvent(vrEvent);
+        }
         switch (vrEvent.eventType) {
             // @TODO: Handle these??
         case vr::EVREventType::VREvent_Input_TrackerActivated:
@@ -325,7 +352,10 @@ void VRState::updateVrState()
             LOG_OPENVR_INFO("Chaperone seated recenter event at index {}", vrEvent.trackedDeviceIndex);
             break;
         case vr::EVREventType::VREvent_ChaperoneFlushCache:
-            invalidateAllSamples();
+            // only asks apps to reload the chaperone, nothing moved. it can arrive in bursts of 30 a second, so
+            // clearing samples here keeps restarting calibrations. real changes send the events around this one
+            if (!ConfigurationManager::getInstance()->getConfiguration()->ignore_boundary_reloads)
+                invalidateAllSamples();
             LOG_OPENVR_INFO("Chaperone flush cache event at index {}", vrEvent.trackedDeviceIndex);
             break;
         case vr::EVREventType::VREvent_ChaperoneRoomSetupStarting:
@@ -355,6 +385,9 @@ void VRState::updateVrState()
 
         case vr::EVREventType::VREvent_EnterStandbyMode:
         case vr::EVREventType::VREvent_LeaveStandbyMode:
+            CalibrationManager::getInstance()->onHeadsetSleepChanged();
+            invalidateAllSamples();
+            break;
         case vr::EVREventType::VREvent_WirelessDisconnect:
         case vr::EVREventType::VREvent_WirelessReconnect:
             invalidateAllSamples();

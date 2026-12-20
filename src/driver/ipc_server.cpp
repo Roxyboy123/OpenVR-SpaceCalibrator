@@ -105,6 +105,7 @@ void Server::UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::Driver
         }
     }
     ipc_client_read_shared_memory(m_hIpc, m_deviceTransformOperation, &m_driver->m_transforms, sizeof(m_driver->m_transforms));
+    ipc_client_read_shared_memory(m_hIpc, m_stationHoldOperation, &m_driver->m_stationHold, sizeof(m_driver->m_stationHold));
 }
 
 bool Server::Connect(spacecal::ServerTrackedDeviceProvider* driver)
@@ -135,6 +136,15 @@ bool Server::Connect(spacecal::ServerTrackedDeviceProvider* driver)
         .szIdentifier = "SpaceCalibratorNova_HmdMetaData",
         .dwSharedMemoryOffset = protocol::k_unSharedMemoryPoseSize + protocol::k_unSharedMemoryDeviceTransformSize,
     };
+
+    m_stationHoldOperation = {
+        .szIdentifier = "SpaceCalibratorNova_StationHold",
+        .dwSharedMemoryOffset = protocol::k_unSharedMemoryStationHoldOffset,
+    };
+
+    if (!ipc_server_register_operation(m_hIpc, &m_stationHoldOperation)) {
+        LOG_IPC_ERROR("Failed to register station hold shared memory operation!");
+    }
 
     if (!ipc_server_register_operation(m_hIpc, &m_poseDataOperation)) {
         LOG_IPC_ERROR("Failed to register pose data shared memory operation!");

@@ -203,5 +203,13 @@ Section "Uninstall"
 	DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\OpenVRSpaceCalibrator"
 
 	Delete "$SMPROGRAMS\Space Calibrator.lnk"
+
+	; An upgrade runs this silently, and that keeps them. Settings and logs are always kept
+	IfFileExists "$APPDATA\space-calibrator\logs\reentry\*.*" 0 norecordings
+		MessageBox MB_YESNO|MB_ICONQUESTION \
+			"Do you also want to delete the debug recordings?" \
+			/SD IDNO IDNO norecordings
+		RMDir /r "$APPDATA\space-calibrator\logs\reentry"
+	norecordings:
 SectionEnd
 

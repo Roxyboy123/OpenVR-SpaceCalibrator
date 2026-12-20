@@ -89,3 +89,9 @@ endif()
 
 # Include project
 add_subdirectory ("src")
+
+option(SPACECAL_BUILD_TESTS "Build unit tests (no SteamVR needed)" OFF)
+if (SPACECAL_BUILD_TESTS)
+	enable_testing()
+	add_subdirectory ("tests")
+endif()
