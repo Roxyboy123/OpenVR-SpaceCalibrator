@@ -41,6 +41,7 @@ int main()
     for (int i = 1; i <= 5; i++)
         put(s.logsDir / ("log_overlay_2026_01_0" + std::to_string(i) + "_00_00_00.log"), "log " + home);
     put(s.logsDir / "log_overlay_latest.log", "copy");
+    put(s.logsDir / "install.log", "installed in " + home);
     std::string rows;
     for (int i = 100; i < 200; i++)
         rows += std::to_string(i) + ",1\n"; // 600 bytes
@@ -52,6 +53,7 @@ int main()
     check(collect(s, out, 906), "collects everything");
     check(get(out / "config.json") == "{\"path\": \"<home>\\\\a\"}" && !fs::exists(out / "config.json.bak"), "has the settings, without the name");
     check(!fs::exists(out / "logs" / "log_overlay_2026_01_02_00_00_00.log") && !fs::exists(out / "logs" / "log_overlay_latest.log") && get(out / "logs" / "log_overlay_2026_01_05_00_00_00.log") == "log <home>", "has the three newest logs");
+    check(get(out / "logs" / "install.log") == "installed in <home>", "has the installer's log, without the name");
     check(get(out / "recordings" / "2026-01-04" / "poses.csv") == "t,dev\n" + rows, "has the newest recording in full");
     const std::string part = get(out / "recordings" / "2026-01-03" / "poses.csv");
     check(part.starts_with("t,dev\n1") && part.ends_with("199,1\n") && part.size() < 320 && part.size() > 280, "has the end of the one before, with its header and whole lines");

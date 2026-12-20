@@ -12,6 +12,7 @@ THE EASY WAY
 4. Start SteamVR, open Space Calibrator and calibrate once.
 
 It finds Space Calibrator by itself and backs up the original first.
+At the end it says IT WORKED, or what went wrong.
 If Windows shows a warning, it's because the file isn't signed.
 Click "More info", then "Run anyway".
 
@@ -53,4 +54,7 @@ because it needs the backup that INSTALL makes.
 
 NEED HELP?
 ----------
+INSTALL and UNDO keep a log, which helps us find out what went wrong:
+%APPDATA%\space-calibrator\logs\install.log
+It can contain your Windows user name.
 https://github.com/Roxyboy123/OpenVR-SpaceCalibrator

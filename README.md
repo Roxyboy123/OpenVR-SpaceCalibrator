@@ -1,6 +1,6 @@
 # Space Calibrator Nova: Auto Calibration fork
 
-**Version 2.0.2-beta-2**, built on Space Calibrator Nova 2.0.2-beta
+**Version 2.0.2-beta-3**, built on Space Calibrator Nova 2.0.2-beta
 
 Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
@@ -11,7 +11,7 @@ The usual fix is continuous calibration, which needs an extra tracker mounted on
 
 ## How to install
 
-**[Download SpaceCalibrator-2.0.2-beta-2.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-2/SpaceCalibrator-2.0.2-beta-2.zip)**
+**[Download SpaceCalibrator-2.0.2-beta-3.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-3/SpaceCalibrator-2.0.2-beta-3.zip)**
 
 You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
 
@@ -20,7 +20,7 @@ You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first
 3. In the extracted folder, double-click **INSTALL - double-click me**.
 4. Start SteamVR, open Space Calibrator and calibrate once.
 
-It finds Space Calibrator by itself, on any drive, and backs up the original first. If it can't find it, it asks you to choose the folder.
+It finds Space Calibrator by itself, on any drive, and backs up the original first. If it can't find it, it asks you to choose the folder. At the end it says **IT WORKED**, or what went wrong.
 
 If Windows shows a warning, it's because the file isn't signed. Click **More info**, then **Run anyway**. It's a short script, and you can [read it here](install/switch/switch.ps1) first.
 
@@ -49,10 +49,11 @@ If you've used the Space Calibrator 2.0 beta, also copy the folder `%APPDATA%\sp
 
 **No backup?** Do step 2, then right-click Space Calibrator in Steam, choose **Properties > Installed Files**, and verify the files. Steam downloads the original again.
 
-The **UNDO** file only works if you used **INSTALL**, because it needs the backup that **INSTALL** makes in `Documents\Space Calibrator backup`.
+The **UNDO** file only works if you used **INSTALL**, because it needs the backup that **INSTALL** makes in `Documents\Space Calibrator backup`. If Windows blocks Documents, the backup is in your user folder instead.
 
 ### If something isn't right
 
+- **INSTALL says it didn't work:** the window says why and what to do. The details are in `%APPDATA%\space-calibrator\logs\install.log`, which you can attach to an issue. It can contain your Windows user name.
 - **It doesn't show up in SteamVR:** open SteamVR's **Settings > Startup / Shutdown > Manage add-ons** and make sure it's on.
 - **The New features page disappeared:** Steam can put the original files back when it updates Space Calibrator. Install this again. Your settings are kept.
 - **There's no INSTALL file in your download:** you probably got one of GitHub's "Source code" files. Use the download link above.

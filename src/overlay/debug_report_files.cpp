@@ -97,6 +97,8 @@ bool collect(const Sources& sources, const fs::path& out, const uintmax_t maxPos
         for (const auto& log : newest(sources.logsDir, kind, false, k_MAX_LOGS))
             ok &= copy(log, out / "logs" / log.filename(), k_MAX_LOG_BYTES);
     }
+    // from INSTALL and UNDO, if they were used
+    ok &= copy(sources.logsDir / "install.log", out / "logs" / "install.log", k_MAX_LOG_BYTES);
 
     uintmax_t left = maxPoseBytes;
     for (const auto& recording : newest(sources.logsDir / "reentry", "", true, k_MAX_RECORDINGS)) {
