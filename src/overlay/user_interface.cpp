@@ -804,6 +804,16 @@ void page_calibration(double currentTime)
             spacecal::TrackingSystemCalibration& calibration = spacecal::CalibrationManager::getInstance()->getCalibration(i);
             ImGui::PushID(fmt::format("calibration_id__{}", i).c_str());
 
+            // only a warning. it goes away with the next calibration
+            if (calibration.stationMoved && ConfigurationManager::getInstance()->getConfiguration()->warn_station_moves) {
+                ImGui::BeginCard("station_moved");
+                ImGui::TextWrappedColored(Colors::Yellow, "Base station move detected. Recalibration recommended.");
+                ImGui::TextWrappedDisabled("All your trackers moved together while your headset didn't, which is what happens when a base station gets bumped. SteamVR doesn't correct that by itself. Calibrate again to put them back.");
+                if (ImGui::Button("Dismiss"))
+                    calibration.stationMoved = false;
+                ImGui::EndCard();
+            }
+
             // with these on, it only has to be calibrated once. holding the base stations starts with the next calibration
             const bool bFixesOn = calibration.holdBaseStations && calibration.realignAfterSleep && calibration.realignAfterRestart;
             const bool bStaysCalibrated = bFixesOn && !calibration.stationReferences.empty();
@@ -1622,6 +1632,7 @@ static void buildSelfHelpGuide(const bool open)
         { "The mouse moves or clicks by itself in the SteamVR menu", "Turn off \"Index pointer for the desktops in the SteamVR menu\"." },
         { "The Index pointer is missing or clicks in the wrong place", "It only works on your desktops, not on the buttons around them. If you connected or moved a monitor, restart SteamVR. If it still clicks in the wrong place, turn it off and send a debug report." },
 #endif
+        { "All my trackers are off the same way after a base station got bumped", "Calibrate again. SteamVR doesn't notice a moved base station, so the trackers stay off until you do. With \"Warn if a base station gets moved\" on, Space Calibrator lights up in the taskbar when it happens." },
         { "Something stopped working after I changed my devices", "Restart SteamVR. If your trackers are off after that, calibrate again." },
         { "The window disappears after a few seconds", "It's in the taskbar. Turn off \"Start minimized\" to keep it open." },
     };
@@ -1704,7 +1715,7 @@ static void buildExperimentalQuestion()
     if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     ImGui::TextTitle("Turn on the experimental features?");
-    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps or SteamVR restarts.");
+    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps or SteamVR restarts. They also tell you when a base station gets bumped.");
     ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the Tracking Fixes page.");
     ImGui::Spacing();
     const bool yes = ImGui::Button("Turn them on");
@@ -1714,6 +1725,7 @@ static void buildExperimentalQuestion()
         if (yes) {
             auto& c = pManager->getCalibration(0);
             c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = true;
+            pConfig->warn_station_moves = true;
         }
         pConfig->experimental_offered = true;
         pManager->saveConfig();
@@ -1767,8 +1779,8 @@ static void buildTurnEverythingOff()
     auto& c = pManager->getCalibration(0);
     ImGui::BeginDisabled(c.isCalibrating());
     if (ImGui::Button("Turn everything off")) {
-        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = false;
-        pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = pConfig->system_button_opens_menu = pConfig->desktop_pointer = false;
+        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = false;
+        pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = pConfig->system_button_opens_menu = pConfig->desktop_pointer = pConfig->warn_station_moves = false;
         pConfig->auto_launch_set_up = pConfig->index_fixes_set_up = true;
         if (VRState::getInstance()->isAutoLaunchEnabled())
             VRState::getInstance()->setAutoLaunch(false);
@@ -1817,14 +1829,21 @@ void page_extras(double currentTime)
                 ImGui::Text("Holding %d base station(s).", (int)c.stationReferences.size());
         }
 
+        auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
+        if (ImGui::CheckboxWithDescription("Warn if a base station gets moved", &pConfig->warn_station_moves, "This tells you when a base station was bumped or moved, which leaves all your trackers off by the same amount until you calibrate again. Space Calibrator's taskbar button lights up, and the Calibration page says to calibrate again. It's silent, never jumps in front of other windows, and doesn't change your tracking. It notices it when your trackers and headset hold still for a moment after the bump."))
+            ConfigurationManager::getInstance()->saveConfiguration();
+        if (pConfig->warn_station_moves && c.stationMoved)
+            ImGui::TextWrappedColored(warning, "A base station looks moved. Calibrate again to fix your trackers.");
+
         bool changed = ImGui::CheckboxWithDescription("Fix the trackers after the headset sleeps", &c.realignAfterSleep, "This fixes all your trackers being in the wrong place after your headset sleeps. The headset can lose its place in the room, which moves everything by the same amount. Put it back on and stand upright for a few seconds, and your trackers move back. It also works if you only use controllers with your headset, like Index controllers.");
         changed |= ImGui::CheckboxWithDescription("Fix the trackers after SteamVR restarts", &c.realignAfterRestart, "This fixes having to calibrate again every time you start SteamVR. The headset can come back with a different idea of where your room is, which leaves your trackers turned or off to the side. This compares your room boundary with last time and moves the trackers back by the same amount. Put your trackers on and stand upright for a few seconds.");
         ImGui::BeginDisabled(!c.realignAfterSleep);
         changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
         ImGui::EndDisabled();
+        changed |= ImGui::CheckboxWithDescription("Fix them with a T-pose after a walk-out", &c.realignAnyTimeTPose, "This fixes trackers that come back all off to one side after you walk out of your base stations' view, after the headset sleeps, or after you take it off and put it back on. For 2 minutes after that, stand the way you normally do, look straight ahead, and hold a T-pose for about 3 seconds. A quick wobble is fine. It looks every half second during those 2 minutes and doesn't check at all otherwise. It only moves the trackers when they all agree they're about 3 inches or more off in the same direction, so a sloppy pose does nothing. It fixes them sideways, not height or turn. VRChat's own T-pose calibration in that time can also set it off.");
         if (changed)
             pManager->saveConfig();
-        if (c.realignAfterSleep || c.realignAfterRestart) {
+        if (c.realignAfterSleep || c.realignAfterRestart || c.realignAnyTimeTPose) {
             ImGui::TextWrappedDisabled("The controllers buzz when the trackers were moved, and give a short tick if nothing needed fixing.");
             if (c.isContinuousCalibration()) {
                 ImGui::TextDisabled("Not needed while continuous calibration is on.");

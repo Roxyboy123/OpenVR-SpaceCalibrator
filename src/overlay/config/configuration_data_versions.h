@@ -196,6 +196,7 @@ namespace spacecal {
                     bool realign_after_sleep = false; // experimental: after the headset sleeps, put the trackers back
                     bool realign_after_restart = false; // experimental: same when SteamVR was restarted
                     bool realign_with_t_pose = false; // experimental: when the room boundary can't tell, use a T-pose
+                    bool realign_any_time_t_pose = false; // experimental: a T-pose held for a few seconds fixes the trackers at any time
                     bool enforce_minimum_rotation_variance = true;
                     uint64_t calibration_speed = 100;
 
@@ -223,6 +224,7 @@ namespace spacecal {
                 bool wait_for_late_devices = true;
                 bool system_button_opens_menu = false; // experimental: for Index controllers with a Steam Frame
                 bool desktop_pointer = false; // experimental: the same, for pointing at the desktops in the SteamVR menu
+                bool warn_station_moves = false; // experimental: say so when a base station was bumped. only a warning
                 bool index_fixes_set_up = false; // whether those two were turned on once, when that combination was found
                 bool index_notice = false; // whether to still tell the user about that
                 bool auto_launch_set_up = false; // whether opening with SteamVR was turned on once. SteamVR keeps the switch

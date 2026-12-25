@@ -25,6 +25,17 @@ if (MSVC)
 endif()
 add_test(NAME StationHoldTest COMMAND StationHoldTest)
 
+add_executable(StationBumpTest ${CMAKE_SOURCE_DIR}/tests/station_bump_test.cpp)
+set_target_properties(StationBumpTest PROPERTIES CXX_STANDARD 23 CXX_STANDARD_REQUIRED ON)
+target_include_directories(StationBumpTest
+    PRIVATE ${CMAKE_SOURCE_DIR}/src/common
+    PRIVATE ${CMAKE_SOURCE_DIR}/vendor/eigen)
+target_compile_definitions(StationBumpTest PRIVATE EIGEN_HAS_STD_RESULT_OF=0)
+if (MSVC)
+    target_compile_definitions(StationBumpTest PRIVATE _USE_MATH_DEFINES NOMINMAX)
+endif()
+add_test(NAME StationBumpTest COMMAND StationBumpTest)
+
 add_executable(WakeRealignTest
     ${CMAKE_SOURCE_DIR}/tests/wake_realign_test.cpp
     ${CMAKE_SOURCE_DIR}/src/overlay/wake_realign.cpp)

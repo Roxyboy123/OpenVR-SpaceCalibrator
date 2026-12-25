@@ -12,6 +12,7 @@
 #include "vr_core.h"
 #include <algorithm>
 #include <cmath>
+#include <fmt/format.h>
 #include <GLFW/glfw3.h>
 #include <math.h>
 
@@ -384,6 +385,7 @@ CalibrationError TrackingSystemCalibration::computeCalibrationOneshot(double cur
         calibratedTranslation = computedTranslation;
         // a calibration is only valid together with the base station poses its samples were taken in
         stationReferences = isContinuousCalibration() ? std::vector<StationReference> {} : m_pendingStationReferences;
+        stationMoved = false;
 
         m_lastRmsError = rmsError;
         m_lastAxisVariance = axisVariance;
@@ -1595,6 +1597,7 @@ void CalibrationManager::calibrationTick(const double currentTime)
     updateStationLinks(currentTime);
     updateStationHold();
     updateRealignment(currentTime);
+    updateStationMoveCheck(currentTime);
 
     if (countedCalibrations > 0) {
         // @NOTE: is max better here?
@@ -1713,16 +1716,22 @@ void CalibrationManager::onHeadsetSleepChanged()
         calibration.realigner.onSleep();
 }
 
+void CalibrationManager::onHeadsetPutOn()
+{
+    for (auto& calibration : m_calibrations)
+        calibration.realigner.onHeadsetPutOn();
+}
+
 bool TrackingSystemCalibration::canRealign() const
 {
-    return (realignAfterSleep || realignAfterRestart) && hmdIsInReferenceTrackingSystem && state == CalibrationState::NONE && calibrationError == CalibrationError::None;
+    return (realignAfterSleep || realignAfterRestart || realignAnyTimeTPose) && hmdIsInReferenceTrackingSystem && state == CalibrationState::NONE && calibrationError == CalibrationError::None;
 }
 
 void TrackingSystemCalibration::realignTick(const double currentTime, const double floor, const std::vector<Eigen::Vector3d>& room)
 {
-    realigner.options = { realignAfterSleep, realignAfterRestart, realignWithTPose };
+    realigner.options = { realignAfterSleep, realignAfterRestart, realignWithTPose, realignAnyTimeTPose };
     if (!canRealign()) {
-        if (!realignAfterSleep && !realignAfterRestart)
+        if (!realignAfterSleep && !realignAfterRestart && !realignAnyTimeTPose)
             realigner.reset();
         return;
     }
@@ -1784,8 +1793,8 @@ void TrackingSystemCalibration::realignTick(const double currentTime, const doub
         m_realignedRotation = calibratedRotation;
         m_realignedTranslation = calibratedTranslation;
         m_realignNeedsApply = true;
-        if (realigner.lastEvent() == wake::Event::Realigned || realigner.lastEvent() == wake::Event::RoomRealigned) {
-            LOG_CALIB_INFO("After the headset slept: turned the trackers {:.1f} degrees, moved them ({:.3f} {:.3f} {:.3f}) m", correction->turn * 180.0 / EIGEN_PI, correction->shift.x(), correction->shift.y(), correction->shift.z());
+        if (realigner.lastEvent() == wake::Event::Realigned || realigner.lastEvent() == wake::Event::RoomRealigned || realigner.lastEvent() == wake::Event::PoseRealigned) {
+            LOG_CALIB_INFO("Realigned: turned the trackers {:.1f} degrees, moved them ({:.3f} {:.3f} {:.3f}) m", correction->turn * 180.0 / EIGEN_PI, correction->shift.x(), correction->shift.y(), correction->shift.z());
         }
     }
     if (m_realignNeedsApply) {
@@ -1881,17 +1890,96 @@ void CalibrationManager::updateRealignment(const double currentTime)
         case wake::Event::Refined:
             what = "refined";
             break;
+        case wake::Event::PoseRealigned:
+            what = "t_pose_realigned";
+            m_realignBuzzUntil = currentTime + 0.5;
+            break;
+        case wake::Event::PoseNotNeeded:
+            what = "t_pose_trackers_fine";
+            m_realignBuzzUntil = currentTime + 0.15;
+            break;
         default:
             continue;
         }
         if (!calibration.canRealign())
             continue;
-        LOG_CALIB_INFO("Realign after sleep: {}", what);
+        LOG_CALIB_INFO("Realign: {}", what);
         if (auto* pReentryLogger = reentry::ReentryLogger::getInstance())
             pReentryLogger->noteEvent("realign", what);
-        if (calibration.realigner.lastEvent() == wake::Event::RoomRealigned || calibration.realigner.lastEvent() == wake::Event::Realigned || calibration.realigner.lastEvent() == wake::Event::Refined)
+        if (calibration.realigner.lastEvent() == wake::Event::RoomRealigned || calibration.realigner.lastEvent() == wake::Event::Realigned || calibration.realigner.lastEvent() == wake::Event::Refined || calibration.realigner.lastEvent() == wake::Event::PoseRealigned)
             calibration.m_realignNeedsSave = true;
     }
+}
+
+void CalibrationManager::updateStationMoveCheck(const double currentTime)
+{
+    auto& detector = m_stationMoveDetector;
+    if (!ConfigurationManager::getInstance()->getConfiguration()->warn_station_moves || m_calibrations.empty()) {
+        detector.reset();
+        return;
+    }
+    auto& c = m_calibrations[0];
+    // only for a calibration that's in use, and starting over whenever it changes
+    if (!c.isActive || !c.isValidCalibration() || c.state != CalibrationState::NONE || c.stationMoved
+        || !m_stationMoveRotation.isApprox(c.calibratedRotation, 1e-9) || !m_stationMoveTranslation.isApprox(c.calibratedTranslation, 1e-9)) {
+        detector.reset();
+        m_stationMoveRotation = c.calibratedRotation;
+        m_stationMoveTranslation = c.calibratedTranslation;
+        return;
+    }
+
+    std::vector<station_hold::Frame> stations;
+    if (c.isStationHoldActive()) {
+        for (const auto& station : c.stationReferences)
+            stations.push_back(station.frame);
+    }
+    // the trackers, or the controllers too when there are fewer than two
+    std::vector<station_bump::Device> trackers, others;
+    bool allTracking = true;
+    std::optional<Eigen::Vector3d> head;
+    for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
+        const auto device = VRState::getInstance()->getVrDevice(i);
+        if (!device.bIsConnected)
+            continue;
+        vr::DriverPose_t pose = m_poses[i];
+        const bool tracking = pose.poseIsValid && pose.result == vr::ETrackingResult::TrackingResult_Running_OK;
+        if (i == vr::k_unTrackedDeviceIndex_Hmd) {
+            if (tracking && device.szTrackingSystemId != c.targetDevice.trackingSystem)
+                head = Pose_t(pose).trans;
+            continue;
+        }
+        const bool isTracker = device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker;
+        if (device.szTrackingSystemId != c.targetDevice.trackingSystem || !(isTracker || device.eDeviceClass == vr::TrackedDeviceClass_Controller))
+            continue;
+        if (!tracking) {
+            if (isTracker)
+                allTracking = false;
+            continue;
+        }
+        const Eigen::Vector3d frame(pose.vecWorldFromDriverTranslation[0], pose.vecWorldFromDriverTranslation[1], pose.vecWorldFromDriverTranslation[2]);
+        if (!stations.empty())
+            station_hold::holdPose(pose, stations.data(), stations.size());
+        const Pose_t p(pose);
+        (isTracker ? trackers : others).push_back({ device.szSerial, c.calibratedRotation * (c.calibratedScale * p.trans) + c.calibratedTranslation, frame });
+    }
+    if (trackers.size() < 2)
+        trackers.insert(trackers.end(), others.begin(), others.end());
+
+    const auto found = detector.update(currentTime, trackers, allTracking, head);
+    if (!found)
+        return;
+    c.stationMoved = true;
+    m_flashWindow = true;
+    LOG_CALIB_INFO("A base station looks moved: all {} trackers moved together by {:.1f} to {:.1f} cm while the headset didn't. Recalibration recommended", trackers.size(), 100.0 * found->minShift, 100.0 * found->maxShift);
+    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance())
+        pReentryLogger->noteEvent("station_moved", fmt::format("{} trackers moved {:.1f} to {:.1f} cm together, still since {:.1f}", trackers.size(), 100.0 * found->minShift, 100.0 * found->maxShift, found->sinceTime));
+}
+
+bool CalibrationManager::takeWindowFlash()
+{
+    const bool flash = m_flashWindow;
+    m_flashWindow = false;
+    return flash;
 }
 
 void CalibrationManager::updateStationHold()
@@ -1947,6 +2035,8 @@ const double CalibrationManager::getWantedUpdateInterval() const
     if (const auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
         interval = std::min(interval, pReentryLogger->getWantedUpdateInterval());
     }
+    if (ConfigurationManager::getInstance()->getConfiguration()->warn_station_moves && !m_calibrations.empty() && m_calibrations[0].isValidCalibration())
+        interval = std::min(interval, station_bump::k_WANTED_INTERVAL);
     return interval;
 }
 
@@ -2016,6 +2106,7 @@ bool CalibrationManager::loadConfig()
         this->m_calibrations[i].realignAfterSleep = pConfig->calibrations[i].realign_after_sleep;
         this->m_calibrations[i].realignAfterRestart = pConfig->calibrations[i].realign_after_restart;
         this->m_calibrations[i].realignWithTPose = pConfig->calibrations[i].realign_with_t_pose;
+        this->m_calibrations[i].realignAnyTimeTPose = pConfig->calibrations[i].realign_any_time_t_pose;
         std::vector<Eigen::Vector3d> room;
         for (const auto& p : pConfig->calibrations[i].room_boundary)
             room.emplace_back(p.x, p.y, p.z);
@@ -2086,6 +2177,7 @@ void CalibrationManager::saveConfig() const
         pConfig->calibrations[i].realign_after_sleep = this->m_calibrations[i].realignAfterSleep;
         pConfig->calibrations[i].realign_after_restart = this->m_calibrations[i].realignAfterRestart;
         pConfig->calibrations[i].realign_with_t_pose = this->m_calibrations[i].realignWithTPose;
+        pConfig->calibrations[i].realign_any_time_t_pose = this->m_calibrations[i].realignAnyTimeTPose;
         pConfig->calibrations[i].room_boundary.clear();
         for (const auto& p : this->m_calibrations[i].realigner.room())
             pConfig->calibrations[i].room_boundary.push_back({ p.x(), p.y(), p.z() });

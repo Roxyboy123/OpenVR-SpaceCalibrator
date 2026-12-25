@@ -368,6 +368,16 @@ void Window::RunLoop()
         double time = glfwGetTime();
         VRState::getInstance()->updateVrState();
         CalibrationManager::getInstance()->calibrationTick(time);
+#if OS_WINDOWS
+        // a base station was moved: blink the taskbar button a few times, then Windows keeps it orange until the window is
+        // opened. silent, and it never comes to the front
+        if (CalibrationManager::getInstance()->takeWindowFlash()) {
+            FLASHWINFO flash = { sizeof(FLASHWINFO), glfwGetWin32Window(m_glfwWindow), FLASHW_TRAY, 3, 0 };
+            FlashWindowEx(&flash);
+        }
+#else
+        CalibrationManager::getInstance()->takeWindowFlash();
+#endif
         setUpIndexFixes();
         systemButtonFix.tick();
         desktopPointer.tick();

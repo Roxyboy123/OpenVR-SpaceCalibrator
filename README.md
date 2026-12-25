@@ -1,17 +1,17 @@
 # Space Calibrator Nova: Auto Calibration fork
 
-**Version 2.0.2-beta-4**, built on Space Calibrator Nova 2.0.2-beta
+**Version 2.0.2-beta-5**, built on Space Calibrator Nova 2.0.2-beta
 
 Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
 The usual fix is continuous calibration, which needs an extra tracker mounted on your headset. **This fork is for people who don't want to do that.** You calibrate once, and it keeps your trackers lined up after that.
 
 > [!IMPORTANT]
-> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s, Index controllers and two base stations. They are off until you turn them on. Reports from other setups are very welcome.
+> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s, Index controllers and two base stations. They are off until you turn them on. The two newest, marked **New** below, have only been tested on recorded sessions so far, not in live use. Reports from other setups are very welcome.
 
 ## How to install
 
-**[Download SpaceCalibrator-2.0.2-beta-4.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-4/SpaceCalibrator-2.0.2-beta-4.zip)**
+**[Download SpaceCalibrator-2.0.2-beta-5.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-5/SpaceCalibrator-2.0.2-beta-5.zip)**
 
 You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
 
@@ -75,11 +75,15 @@ Everything below has its own switch. The tracking ones are on the **Tracking Fix
 | Feature | What it fixes |
 | --- | --- |
 | **Hold base stations still** | Trackers that drift or hop while you play, because SteamVR keeps changing its mind about where your base stations are. |
+| **Warn if a base station gets moved** (**New**) | Not noticing that a base station was bumped, which leaves all your trackers off until you calibrate again. Space Calibrator's taskbar button lights up and the Calibration page tells you. It's only a warning and doesn't change your tracking. It needs at least two trackers or base station controllers. |
 | **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. It also works if you only use base station controllers, like Index controllers. |
 | **Fix the trackers after SteamVR restarts** | Having to calibrate again every time you start SteamVR. |
 | **Also fix them with a T-pose** | Trackers that are still off after a sleep. Look straight ahead and hold a T-pose for two seconds to line them up with your body. This also works with base station controllers, like Index controllers. |
+| **Fix them with a T-pose after a walk-out** (**New**) | Trackers that come back all off to one side after you walk out of your base stations' view, after the headset sleeps, or after you take it off and put it back on. For 2 minutes after that, stand normally, look straight ahead and hold a T-pose for about 3 seconds. It needs at least two trackers, and only moves them when they agree they're about 3 inches or more off in the same direction. It fixes them sideways, not height or turn. VRChat's own T-pose calibration in that time can also set it off. |
 
-The first time you open it, it asks whether you want to turn these on.
+The first time you open it, it asks whether you want to turn these on. **Fix them with a T-pose after a walk-out** isn't part of that question, so turn it on yourself if you want to try it.
+
+**Updating from an older beta?** Both new ones stay off until you turn them on, on the **Tracking Fixes** page.
 
 The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up. Some headsets don't share theirs with SteamVR. The sleep fix can use the T-pose instead, but the restart fix can't.
 
@@ -126,7 +130,7 @@ With every switch off, this works like the original 2.0.2 beta. These changes do
 
 You only need to do this with one tracker. The others follow it, and so do base station controllers.
 
-Calibrate again if you move a base station.
+Calibrate again if you move a base station, or if one gets bumped.
 
 ## Something not working?
 

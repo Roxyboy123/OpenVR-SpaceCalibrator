@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <map>
 
 namespace spacecal::wake {
 
@@ -46,6 +47,16 @@ namespace {
     constexpr double k_POSE_CHECK_SEC = 5.0; // of movement before it, to notice a head that's turned to the side
     constexpr double k_POSE_HEAD_SWAY_METERS = 0.10;
     constexpr double k_POSE_HAND_SWAY_METERS = 0.20;
+
+    // T-pose after a walk-out
+    constexpr double k_ANYTIME_GLANCE_SEC = 0.5;
+    constexpr double k_ANYTIME_HOLD_SEC = 2.5;
+    constexpr double k_ANYTIME_SLIP_SEC = 0.5;
+    constexpr double k_ANYTIME_WINDOW_SEC = 120.0;
+    constexpr double k_ANYTIME_GONE_SEC = 3.0;
+    constexpr double k_ANYTIME_OFF_METERS = 0.075;
+    constexpr double k_ANYTIME_MAX_DISAGREEMENT_METERS = 0.05;
+    constexpr double k_BEFORE_LOSS_KEEP_SEC = 1800.0;
 
     // how far off the trackers have to be before a T-pose moves them. below this it's as likely to be the pose
     constexpr double k_OFF_METERS = 0.18;
@@ -145,6 +156,8 @@ void Realigner::onSleep()
         m_olderModels.clear();
     }
     m_state = State::Asleep;
+    m_watching = false;
+    m_listenAfterWake = true;
     m_gaveUp = false;
     m_headBackSince = NAN;
     m_recent.clear();
@@ -163,6 +176,8 @@ bool Realigner::hasLearnedEnough() const
 double Realigner::wantedUpdateInterval() const
 {
     switch (m_state) {
+    case State::Learning:
+        return m_watching ? 0.1 : 0.5;
     case State::WaitingForPose:
         return 0.1;
     case State::Refining:
@@ -236,9 +251,9 @@ bool Realigner::isTPose(const Snapshot& s, const bool handsAreOff) const
                 && std::abs(wrap(yawOf(across) - *yaw)) < k_POSE_MAX_HEAD_TURN));
 }
 
-bool Realigner::isHeldStill() const
+bool Realigner::isHeldStill(const double seconds) const
 {
-    if (m_recent.size() < 5 || m_recent.back().time - m_recent.front().time < k_POSE_HOLD_SEC)
+    if (m_recent.size() < 5 || m_recent.back().time - m_recent.front().time < seconds)
         return false;
     const Snapshot& last = m_recent.back();
     return std::all_of(m_recent.begin(), m_recent.end(), [&](const Snapshot& s) {
@@ -574,6 +589,125 @@ std::optional<Correction> Realigner::refine(const Snapshot& now)
     return around(m_turn, m_move).after(current.inverse());
 }
 
+std::optional<Snapshot> Realigner::poseFrom(const Snapshot& now, bool& handsAreOff) const
+{
+    Snapshot pose = now;
+    handsAreOff = !isTPose(now, false);
+    if (handsAreOff) {
+        pose.leftHand = now.leftHandWithTrackers;
+        pose.rightHand = now.rightHandWithTrackers;
+        if (!isTPose(pose, true))
+            return std::nullopt;
+    }
+    return pose;
+}
+
+std::optional<Correction> Realigner::anyTimePose(const Snapshot& now)
+{
+    const int seen = (int)now.trackers.size();
+    if (seen == 0 && m_trackersSeen > 0) {
+        m_trackersGoneSince = now.time;
+        if (!m_olderModels.empty() && hasLearnedEnough())
+            m_modelBeforeLoss = { now.time, m_olderModels.front().second };
+    }
+    if (seen > 0 && m_trackersSeen == 0 && now.time - m_trackersGoneSince >= k_ANYTIME_GONE_SEC)
+        m_listenUntil = now.time + k_ANYTIME_WINDOW_SEC;
+    if (m_listenAfterWake && now.head) {
+        m_listenAfterWake = false;
+        m_listenUntil = now.time + k_ANYTIME_WINDOW_SEC;
+    }
+    m_trackersSeen = seen;
+    if (m_modelBeforeLoss && now.time - m_modelBeforeLoss->first > k_BEFORE_LOSS_KEEP_SEC)
+        m_modelBeforeLoss.reset();
+    if (!(now.time < m_listenUntil)) {
+        m_watching = false;
+        return std::nullopt;
+    }
+    if (!now.head || now.trackers.empty() || !hasLearnedEnough()) {
+        m_watching = false;
+        return std::nullopt;
+    }
+    bool handsAreOff = false;
+    if (!m_watching) {
+        if (now.time - m_lastGlance < k_ANYTIME_GLANCE_SEC)
+            return std::nullopt;
+        m_lastGlance = now.time;
+        const bool armsOut = poseFrom(now, handsAreOff).has_value();
+        if (m_armsDownNeeded) {
+            m_armsDownNeeded = armsOut;
+            return std::nullopt;
+        }
+        if (!armsOut)
+            return std::nullopt;
+        m_watching = true;
+        m_recent.clear();
+    }
+    const auto pose = poseFrom(now, handsAreOff);
+    if (!pose || (!m_recent.empty() && handsAreOff != m_recentHandsAreOff)) {
+        if (!pose && !m_recent.empty() && now.time - m_recent.back().time < k_ANYTIME_SLIP_SEC)
+            return std::nullopt;
+        m_watching = false;
+        m_recent.clear();
+        return std::nullopt;
+    }
+    m_recentHandsAreOff = handsAreOff;
+    m_recent.push_back(*pose);
+    while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_ANYTIME_HOLD_SEC)
+        m_recent.pop_front();
+    if (!isHeldStill(k_ANYTIME_HOLD_SEC))
+        return std::nullopt;
+    m_watching = false;
+    m_armsDownNeeded = true;
+    m_lastGlance = now.time;
+    const Model& model = m_modelBeforeLoss ? m_modelBeforeLoss->second : m_model;
+    const auto shift = anyTimeShift(model);
+    m_recent.clear();
+    if (!shift)
+        return std::nullopt;
+    m_keepRoom = false;
+    m_listenUntil = NAN;
+    if (horizontal(*shift) < k_ANYTIME_OFF_METERS) {
+        m_event = Event::PoseNotNeeded;
+        return std::nullopt;
+    }
+    if (m_modelBeforeLoss) {
+        m_model = m_modelBeforeLoss->second;
+        m_modelBeforeLoss.reset();
+    }
+    m_olderModels.clear();
+    m_event = Event::PoseRealigned;
+    return Correction { 0.0, *shift };
+}
+
+std::optional<Eigen::Vector3d> Realigner::anyTimeShift(const Model& model) const
+{
+    std::map<std::string, std::pair<Eigen::Vector3d, int>> off;
+    for (const Snapshot& s : m_recent) {
+        const double head = *headYaw(*s.head);
+        const double body = m_recentHandsAreOff ? head : head + 0.75 * wrap(yawOf(*s.rightHand - *s.leftHand) - head);
+        for (const auto& [serial, pose] : s.trackers) {
+            const auto it = model.find(serial);
+            if (it == model.end() || it->second.samples < k_LEARN_MIN_SAMPLES)
+                continue;
+            auto& [sum, n] = off[serial];
+            if (n == 0)
+                sum.setZero();
+            sum += s.head->pos + turned(body) * it->second.offset - pose.pos;
+            n++;
+        }
+    }
+    if (off.size() < 2)
+        return std::nullopt;
+    Eigen::Vector3d shift = Eigen::Vector3d::Zero();
+    for (const auto& [serial, o] : off)
+        shift += o.first / o.second / (double)off.size();
+    shift.y() = 0.0;
+    for (const auto& [serial, o] : off)
+        if (horizontal(o.first / o.second - shift) > k_ANYTIME_MAX_DISAGREEMENT_METERS)
+            return std::nullopt;
+    return shift;
+}
+
 std::optional<Correction> Realigner::update(const Snapshot& now)
 {
     m_event = Event::None;
@@ -594,16 +728,23 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
 
     switch (m_state) {
     case State::Learning:
-        if (now.head && !now.room.empty())
+        if (now.head && !now.room.empty() && !m_keepRoom)
             m_room = now.room;
         learn(now);
-        return std::nullopt;
+        return options.tPoseAnyTime ? anyTimePose(now) : std::nullopt;
 
     case State::Asleep:
         // the trackers may be off from here on, and the old boundary still belongs to the calibration. keeping it
         // lets the next restart fix this
-        if (!m_startingUp && !options.afterSleep)
+        if (!m_startingUp && !options.afterSleep) {
+            if (!options.tPoseAnyTime || !now.head)
+                return std::nullopt;
+            m_state = State::Learning;
+            if (hasLearnedEnough())
+                m_modelBeforeLoss = { now.time, m_model };
+            m_keepRoom = true;
             return std::nullopt;
+        }
         if (!now.head)
             return std::nullopt;
         if (std::isnan(m_headBackSince))
@@ -681,7 +822,7 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
         m_recent.push_back(pose);
         while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_POSE_HOLD_SEC)
             m_recent.pop_front();
-        if (!isHeldStill())
+        if (!isHeldStill(k_POSE_HOLD_SEC))
             return std::nullopt;
         const auto c = solveTPose();
         if (!c)
@@ -717,7 +858,7 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
     }
 
     case State::Refining:
-        if (now.head && !now.room.empty())
+        if (now.head && !now.room.empty() && !m_keepRoom)
             m_room = now.room;
         return refine(now);
     }

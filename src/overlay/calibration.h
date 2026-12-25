@@ -4,6 +4,7 @@
 #include "ipc_client.h"
 #include "openvr.h"
 #include "protocol.h"
+#include "station_bump.h"
 #include "station_hold.h"
 #include "wake_realign.h"
 #include "time_series.h"
@@ -259,11 +260,13 @@ public:
     bool realignAfterSleep = false; // if set to true, puts the trackers back after the headset slept
     bool realignAfterRestart = false; // if set to true, does the same when SteamVR was restarted
     bool realignWithTPose = false; // if set to true, a T-pose can do it when the room boundary can't
+    bool realignAnyTimeTPose = false; // if set to true, a T-pose held for a few seconds fixes them shortly after a walk-out or a sleep
     wake::Realigner realigner;
     [[nodiscard]] bool canRealign() const;
     void realignTick(double currentTime, double floor, const std::vector<Eigen::Vector3d>& room);
     bool holdBaseStations = false; // if set to true, trackers use stationReferences instead of SteamVR's live estimate of where the base stations are
     std::vector<StationReference> stationReferences; // the base station poses the current calibration was computed against. empty if it was made with holdBaseStations off
+    bool stationMoved = false; // a base station was bumped or moved since this calibration was made, so it should be calibrated again. only a warning, nothing changes
     CalibrationError calibrationError = CalibrationError::Unknown; // error state of the last calibration, to be used by ui
     CalibrationState state = CalibrationState::NONE;
     CalibrationStopReason stopReason = CalibrationStopReason::None; // to be used by ui
@@ -403,7 +406,11 @@ public:
     void alignStations(std::vector<StationReference>& stations, size_t anchor) const; // uses that to place the others relative to the anchor
     void updateStationHold(); // tells the driver which base station poses to hold trackers to, if that changed
     void onHeadsetSleepChanged(); // the headset went to sleep or woke up
+    void onHeadsetPutOn(); // the headset was put back on
     void updateRealignment(double currentTime); // fixes the trackers after that, if it's turned on
+    void updateStationMoveCheck(double currentTime); // notices a base station being bumped, if that's turned on
+    // whether the taskbar button should light up, because a base station was moved. true once
+    bool takeWindowFlash();
 
     // handles updating pending calibrations every frame
     void calibrationTick(const double currentTime);
@@ -443,6 +450,10 @@ private:
     double m_lastStationLinkTime = 0.0;
     double m_lastStationLinkSaveTime = 0.0;
     double m_realignBuzzUntil = 0.0;
+    station_bump::Detector m_stationMoveDetector;
+    Eigen::Quaterniond m_stationMoveRotation = Eigen::Quaterniond::Identity(); // the calibration it was watching with
+    Eigen::Vector3d m_stationMoveTranslation = Eigen::Vector3d::Zero();
+    bool m_flashWindow = false;
     std::vector<Eigen::Vector3d> m_room; // corners of the room boundary in the headset's own space
     double m_lastRoomTime = -1e9;
 

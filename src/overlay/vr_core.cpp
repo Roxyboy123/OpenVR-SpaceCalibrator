@@ -505,8 +505,12 @@ void VRState::updateVrState()
         case vr::EVREventType::VREvent_DashboardOverlayCreated:
         case vr::EVREventType::VREvent_SwitchGamepadFocus:
 
-        case vr::EVREventType::VREvent_TrackedDeviceUserInteractionStarted:
         case vr::EVREventType::VREvent_TrackedDeviceUserInteractionEnded:
+            break;
+        case vr::EVREventType::VREvent_TrackedDeviceUserInteractionStarted:
+            // the headset was put back on, whether or not it slept
+            if (vrEvent.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd)
+                CalibrationManager::getInstance()->onHeadsetPutOn();
             break;
         case vr::EVREventType::VREvent_QuitAcknowledged:
         case vr::EVREventType::VREvent_DriverRequestedQuit:

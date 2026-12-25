@@ -72,6 +72,8 @@ enum class Event {
     RoomRealigned, // moved them by as much as the room boundary moved
     Realigned, // moved them with a T-pose
     Refined,
+    PoseRealigned, // moved them with a T-pose after a walk-out
+    PoseNotNeeded, // checked with a T-pose after a walk-out, the trackers are fine
 };
 
 class Realigner {
@@ -81,6 +83,7 @@ public:
         bool afterSleep = true;
         bool afterRestart = true;
         bool tPose = true; // when the room boundary can't tell
+        bool tPoseAnyTime = false; // for a while after a walk-out or a sleep
     };
     Options options;
 
@@ -92,6 +95,8 @@ public:
     void startFrom(std::vector<Eigen::Vector3d> room);
     // the headset went to sleep, or stopped tracking
     void onSleep();
+    // the headset was put back on, whether or not it slept
+    void onHeadsetPutOn() { m_listenAfterWake = true; }
 
     // Returns a correction to put on top of the current calibration, if it should change now
     std::optional<Correction> update(const Snapshot& now);
@@ -137,7 +142,7 @@ private:
     void learn(const Snapshot& now);
     // handsAreOff: the hands are in the trackers' space, so where they are relative to the head says little
     [[nodiscard]] bool isTPose(const Snapshot& s, bool handsAreOff) const;
-    [[nodiscard]] bool isHeldStill() const;
+    [[nodiscard]] bool isHeldStill(double seconds) const;
     void addToFit(Fit& fit, const Snapshot& now, double bodyYaw, const Correction& base, const Correction& guess) const;
     [[nodiscard]] std::optional<Correction> solve(const Fit& fit) const;
     [[nodiscard]] std::optional<Correction> solveTPose() const;
@@ -148,6 +153,10 @@ private:
     // whether the trackers would be about where this person wears them. nothing if it can't tell right now
     [[nodiscard]] std::optional<bool> looksWorn(const Snapshot& now, const Correction& c) const;
     std::optional<Correction> updateRoom(const Snapshot& now);
+    // a T-pose shortly after a walk-out or a sleep, while the calibration is trusted
+    std::optional<Correction> anyTimePose(const Snapshot& now);
+    [[nodiscard]] std::optional<Snapshot> poseFrom(const Snapshot& now, bool& handsAreOff) const;
+    [[nodiscard]] std::optional<Eigen::Vector3d> anyTimeShift(const Model& model) const;
     void giveUp();
     void startRefining(const Snapshot& now, const Eigen::Vector3d& pivot);
 
@@ -175,6 +184,17 @@ private:
     std::deque<Snapshot> m_recent; // leftHand and rightHand are the ones making the pose
     bool m_recentHandsAreOff = false;
     Fit m_fit;
+
+    // the T-pose after a walk-out
+    double m_lastGlance = NAN;
+    bool m_watching = false; // the arms are out
+    bool m_armsDownNeeded = false; // one try per pose
+    int m_trackersSeen = 0;
+    double m_trackersGoneSince = NAN;
+    double m_listenUntil = NAN;
+    bool m_listenAfterWake = false;
+    bool m_keepRoom = false; // the calibration still belongs to the old boundary
+    std::optional<std::pair<double, Model>> m_modelBeforeLoss; // what it knew before the trackers were lost
 
     // refining, relative to the calibration right after the T-pose. turns happen around the pivot
     double m_refineStart = NAN;
