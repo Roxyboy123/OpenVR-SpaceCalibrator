@@ -101,6 +101,8 @@
   "virtual_desktop_hmd_pico_4_ultra": "Pico 4 Ultra",
   "virtual_desktop_hmd_samsung_galaxy_xr": "Samsung Galaxy XR",
   "virtual_desktop_hmd_play_for_dream_mr": "Play For Dream MR",
+  "virtual_desktop_hmd_steam_frame": "Steam Frame",
+  "virtual_desktop_hmd_xreal_aura": "XReal Aura",
 
   /* vertical tabs on the left */
   "tab_page_calibration": "Összehangolás",
@@ -157,8 +159,6 @@
   "settings_title": "Beállítások",
   "settings_advanced": "Haladó beállítások",
   "settings_advanced_description": "További beállítások és finomhangolási lehetőségek megjelenítése tapasztalt felhasználók számára.",
-  "settings_calibrate_motion_vectors": "Mozgásvektorok igazítása",
-  "settings_calibrate_motion_vectors_description": "Javítja a mozgásjóslást a közvetlenebb követés érdekében. Hatással lehet a fizika-alapú játékokra.",
   "settings_autofix_playspace_jumps": "Játéktér-ugrások automatikus korrigálása",
   "settings_autofix_playspace_jumps_description": "Megkísérli a játéktér hirtelen elmozdulásainak észlelését és kijavítását.",
   "settings_enforce_minimum_rotation_variance": "Minimális forgási eltérés megkövetelése",

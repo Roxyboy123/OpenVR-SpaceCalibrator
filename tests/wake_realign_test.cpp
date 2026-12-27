@@ -459,6 +459,36 @@ int main()
         check(p.corrections == 1 && p.error() < 0.001, "just calibrated: the boundary fixes a sleep before it learned anything");
     }
 
+    { // a T-pose after a walk-out, without a sleep. only sideways, and only when they're clearly off
+        const auto walkOut = [](bool on, const Correction& off, bool leave, double hold = 3.5) { // it only looks every half second
+            Person p;
+            p.realigner.options = { .afterSleep = false, .afterRestart = false, .tPose = false, .tPoseAnyTime = on };
+            p.run(600);
+            if (leave) {
+                p.trackersOn = false;
+                p.run(10);
+                p.trackersOn = true;
+            }
+            p.drift = off;
+            p.run(20);
+            p.corrections = 0;
+            p.last = Event::None;
+            p.moving = false;
+            p.tPose = true;
+            p.run(hold);
+            p.tPose = false;
+            p.run(1);
+            return p;
+        };
+        const Correction off { 0.0, { 0.11, 0.0, -0.05 } };
+        const Person fixed = walkOut(true, off, true);
+        check(fixed.corrections == 1 && fixed.last == Event::PoseRealigned && fixed.error() < 0.03, "walk-out: the T-pose moves them back");
+        const Person fine = walkOut(true, {}, true);
+        check(fine.corrections == 0 && fine.last == Event::PoseNotNeeded, "walk-out: moves nothing when they're fine");
+        check(walkOut(true, off, false).corrections == 0, "walk-out: a T-pose without one does nothing");
+        check(walkOut(false, off, true).corrections == 0, "walk-out: does nothing when it's off");
+    }
+
     std::printf("%d failed\n", failures);
     return failures;
 }

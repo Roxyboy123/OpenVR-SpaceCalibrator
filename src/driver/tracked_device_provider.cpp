@@ -314,12 +314,11 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
                 modifiedPose,
                 hmdQuatFromEigen(m_cachedCalibrations[unWhichDevice].pose.rot),
                 hmdVecFromEigenVec(m_cachedCalibrations[unWhichDevice].pose.pos),
-                transform.scale,
-                transform.calibrateMotionVecs());
+                transform.scale);
         } else {
             // classic world-space application
             holdBaseStation(modifiedPose);
-            applyCalibrationToPose(modifiedPose, transform.rotation, transform.translation, transform.scale, transform.calibrateMotionVecs());
+            applyCalibrationToPose(modifiedPose, transform.rotation, transform.translation, transform.scale);
         }
     }
 
@@ -340,7 +339,7 @@ void ServerTrackedDeviceProvider::holdBaseStation(vr::DriverPose_t& pose) const
     station_hold::holdPose(pose, references, count);
 }
 
-void ServerTrackedDeviceProvider::applyCalibrationToPose(vr::DriverPose_t& pose, vr::HmdQuaternion_t rotation, vr::HmdVector3d_t pos, double scale, bool calibrateMotionVecs)
+void ServerTrackedDeviceProvider::applyCalibrationToPose(vr::DriverPose_t& pose, vr::HmdQuaternion_t rotation, vr::HmdVector3d_t pos, double scale)
 {
     // apply like classic world-space calibration
     pose.qWorldFromDriverRotation = rotation * pose.qWorldFromDriverRotation;
@@ -354,18 +353,15 @@ void ServerTrackedDeviceProvider::applyCalibrationToPose(vr::DriverPose_t& pose,
     pose.vecWorldFromDriverTranslation[1] = rotatedTranslation.v[1] + pos.v[1];
     pose.vecWorldFromDriverTranslation[2] = rotatedTranslation.v[2] + pos.v[2];
 
-    // @NOTE: remove branch in future update once i determine this works well
-    if (calibrateMotionVecs) {
-        // velocity
-        pose.vecVelocity[0] *= scale;
-        pose.vecVelocity[1] *= scale;
-        pose.vecVelocity[2] *= scale;
+    // velocity
+    pose.vecVelocity[0] *= scale;
+    pose.vecVelocity[1] *= scale;
+    pose.vecVelocity[2] *= scale;
 
-        // acceleration
-        pose.vecAcceleration[0] *= scale;
-        pose.vecAcceleration[1] *= scale;
-        pose.vecAcceleration[2] *= scale;
-    }
+    // acceleration
+    pose.vecAcceleration[0] *= scale;
+    pose.vecAcceleration[1] *= scale;
+    pose.vecAcceleration[2] *= scale;
 }
 
 void ServerTrackedDeviceProvider::HandleQuirks(ipc::protocol::DeviceQuirks_t quirks, vr::DriverPose_t& pose)

@@ -543,7 +543,7 @@ void Window::RunLoop()
             if (m_startupMinimizer.update(time, windowVisible, busy))
                 glfwIconifyWindow(m_glfwWindow);
 
-            // update vr dashboard if viisble
+            // update vr dashboard if visible
             if (dashboardVisible) {
                 vr::Texture_t vrTexture = m_graphicsContext->getVRTexture();
 

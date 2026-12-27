@@ -254,7 +254,6 @@ public:
     bool hmdIsInReferenceTrackingSystem = false; // whether the hmd is part of the reference device tracking system
     bool isRelativeCalibration = false; // whether the calibration is stored such that its coordinate system is relative to the reference device. this hides tracking anomalies from the reference device and keeps calibrations "valid" for longer
     bool hideContinuousTracker = false;
-    bool calibrateMotionVectors = true; // if set to true, will apply calibrations to velocity and acceleration (and angular counterparts)
     bool autoFixPlayspaceJumps = true; // if set to true, attempts to auto-correct playspace jumps that occur
     bool enforceMinimumRotationVariance = true; // if set to true, enforces a minimum rotation variance threshold
     bool realignAfterSleep = false; // if set to true, puts the trackers back after the headset slept
@@ -279,6 +278,15 @@ public:
     Eigen::Quaterniond calibratedRotation = Eigen::Quaterniond::Identity();
     Eigen::Vector3d calibratedTranslation = Eigen::Vector3d::Zero();
     double calibratedScale = 1.0;
+
+    // relative calibration
+    Eigen::Quaterniond relativeRotation = Eigen::Quaterniond::Identity();
+    Eigen::Vector3d relativeTranslation = Eigen::Vector3d::Zero();
+
+    // for editing
+    double editingRotationYawDeg = 0.0;
+    double editingRotationPitchDeg = 0.0;
+    double editingRotationRollDeg = 0.0;
 
     double wantedUpdateInterval = 1.0;
 

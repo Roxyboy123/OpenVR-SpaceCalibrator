@@ -19,8 +19,9 @@ namespace spacecal {
                 Legacy = 0xFFFFFFFFU, // pushrax / bd versions
                 _0 = 0,               // nova v1
                 _1,                   // nova v1 (enum anchor mode)
+                _2,                   // nova v2 (relative mode committed to disk always)
 
-                Current = _1,
+                Current = _2,
                 Count,
             };
 
@@ -236,7 +237,92 @@ namespace spacecal {
                 std::vector<Calibration_t> calibrations;
             };
 
-            typedef Configuration_1 Configuration_Latest;
+            struct Configuration_2 {
+                spacecal::config::versioned::DataVersions dataVersion = spacecal::config::versioned::DataVersions::_2;
+
+                enum class AnchorMode : uint32_t {
+                    FixedWorld = 0,         // Worldspace calibration
+                    HmdRelative = 1         // Relative to reference device (typically HMD)
+                };
+
+                struct TrackingDevice {
+                    std::string model;
+                    std::string serial;
+                    std::string tracking_system;
+                };
+                struct Transform {
+                    float x = 0.0f, y = 0.0f, z = 0.0f; // pos, meters
+                    float yaw = 0.0f, pitch = 0.0f, roll = 0.0f; // rot, deg
+                };
+
+                struct ContinuousCalibrationData {
+                    bool is_active = false;
+                    bool hide_reference_tracker = false;
+                };
+
+                using Point = Configuration_1::Point;
+                using StationReference = Configuration_1::StationReference;
+                using StationLink = Configuration_1::StationLink;
+
+                struct Calibration_t {
+                    bool is_active = false;
+
+                    Transform calibrated_transform;
+                    Transform relative_transform;
+                    float scale = 1.0f;
+
+                    AnchorMode anchor_mode = AnchorMode::FixedWorld;
+                    ContinuousCalibrationData continuous;
+
+                    bool attempt_auto_fix_playspace_jumps = false; // @TODO: default to true whenever i fix it
+                    bool hold_base_stations = false; // experimental: keep base stations where they were at calibration time
+                    std::vector<StationReference> station_references; // where they were
+                    std::vector<Point> room_boundary; // corners in the headset's own space when the calibration was right
+                    bool realign_after_sleep = false; // experimental: after the headset sleeps, put the trackers back
+                    bool realign_after_restart = false; // experimental: same when SteamVR was restarted
+                    bool realign_with_t_pose = false; // experimental: when the room boundary can't tell, use a T-pose
+                    bool realign_any_time_t_pose = false; // experimental: a T-pose held for a few seconds fixes the trackers at any time
+                    bool enforce_minimum_rotation_variance = true;
+                    uint64_t calibration_speed = 100;
+
+                    TrackingDevice reference_device;
+                    TrackingDevice target_device;
+                };
+
+                struct BaseStationManagementData {
+                    bool auto_power_management_enabled = false;
+                    bool auto_turn_on_during_startup = true;
+                    bool auto_turn_off_during_shutdown = true;
+                    bool off_should_use_standby = false;
+                    std::unordered_map<std::string, std::string> nicknames; // KV pair -> "LHB XXXXXXXX" to "my nick name"
+                };
+
+                std::string ui_locale = "system";
+                bool advanced_settings = false;
+                bool ignore_stage_tracking_warning = false;
+
+                // everything this fork changes has a switch. with all of them off it behaves like the original. on by
+                // default, except for what's experimental
+                bool start_minimized = true;
+                bool stop_stuck_calibrations = true;
+                bool ignore_boundary_reloads = true;
+                bool show_reentry_logger = false; // only the page, it records either way
+                bool wait_for_late_devices = true;
+                bool system_button_opens_menu = false; // experimental: for Index controllers with a Steam Frame
+                bool desktop_pointer = false; // experimental: the same, for pointing at the desktops in the SteamVR menu
+                bool warn_station_moves = false; // experimental: say so when a base station was bumped. only a warning
+                bool index_fixes_set_up = false; // whether those two were turned on once, when that combination was found
+                bool index_notice = false; // whether to still tell the user about that
+                bool auto_launch_set_up = false; // whether opening with SteamVR was turned on once. SteamVR keeps the switch
+                bool experimental_offered = false; // whether the question about the experimental features was answered
+
+                BaseStationManagementData base_stations;
+                std::vector<StationLink> station_links;
+
+                std::vector<Calibration_t> calibrations;
+            };
+
+            typedef Configuration_2 Configuration_Latest;
         } // namespace versioned
     } // namespace config
 } // namespace spacecal
@@ -246,6 +332,14 @@ namespace spacecal {
 template <>
 struct glz::meta<spacecal::config::versioned::Configuration_1::AnchorMode> {
     using enum spacecal::config::versioned::Configuration_1::AnchorMode;
+    static constexpr auto value = glz::enumerate(
+        FixedWorld,
+        HmdRelative
+    );
+};
+template <>
+struct glz::meta<spacecal::config::versioned::Configuration_2::AnchorMode> {
+    using enum spacecal::config::versioned::Configuration_2::AnchorMode;
     static constexpr auto value = glz::enumerate(
         FixedWorld,
         HmdRelative
