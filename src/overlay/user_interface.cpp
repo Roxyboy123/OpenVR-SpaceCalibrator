@@ -66,7 +66,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
     if (selected != vr::k_unTrackedDeviceIndexInvalid) {
         bool matched = false;
         for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-            auto vrDevice = VRState::getInstance()->getVrDevice(i);
+            const auto& vrDevice = VRState::getInstance()->getVrDevice(i);
             if (!vrDevice.bIsConnected)
                 continue;
             if (vrDevice.szTrackingSystemId != device.trackingSystem)
@@ -93,7 +93,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
     // select the left controller, or the first device that makes sense to select
     if (selected == vr::k_unTrackedDeviceIndexInvalid && !standby) {
         for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-            auto vrDevice = VRState::getInstance()->getVrDevice(i);
+            const auto& vrDevice = VRState::getInstance()->getVrDevice(i);
             if (!vrDevice.bIsConnected)
                 continue;
             if (vrDevice.szTrackingSystemId != device.trackingSystem)
@@ -111,7 +111,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
 
         if (selected == vr::k_unTrackedDeviceIndexInvalid) {
             for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-                auto vrDevice = VRState::getInstance()->getVrDevice(i);
+                const auto& vrDevice = VRState::getInstance()->getVrDevice(i);
                 if (!vrDevice.bIsConnected)
                     continue;
                 if (vrDevice.szTrackingSystemId != device.trackingSystem)
@@ -133,7 +133,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
     if (selected == vr::k_unTrackedDeviceIndexInvalid && standby) {
         bool present = false;
         for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-            auto vrDevice = VRState::getInstance()->getVrDevice(i);
+            const auto& vrDevice = VRState::getInstance()->getVrDevice(i);
             if (!vrDevice.bIsConnected)
                 continue;
             if (vrDevice.szTrackingSystemId != device.trackingSystem)
@@ -169,7 +169,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
     iterator = 0;
 
     for (size_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-        auto vrDevice = VRState::getInstance()->getVrDevice(i);
+        const auto& vrDevice = VRState::getInstance()->getVrDevice(i);
         if (!vrDevice.bIsConnected)
             continue;
         if (vrDevice.szTrackingSystemId != device.trackingSystem)
@@ -191,7 +191,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
     }
 
     if (selected != device.deviceId && selected < vr::k_unMaxTrackedDeviceCount) {
-        auto vrDevice = VRState::getInstance()->getVrDevice(selected);
+        const auto& vrDevice = VRState::getInstance()->getVrDevice(selected);
         device.deviceId = selected;
         device.trackingSystem = vrDevice.szTrackingSystemId;
         device.deviceModel = vrDevice.szModel;
@@ -202,7 +202,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
 inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibration)
 {
     if (VRState::getInstance()->getTrackingSystemCount() == 0) {
-        ImGui::TextWrapped(LOCALE_GET("tracking_system_no_systems").c_str()); // No tracked devices present. Please turn on a device to continue.
+        ImGui::TextWrapped("%s", LOCALE_GET("tracking_system_no_systems").c_str()); // No tracked devices present. Please turn on a device to continue.
         return;
     }
 
@@ -220,7 +220,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
 
     ImGui::BeginCard("left device pane", paneSize, ImGuiChildFlags_Borders);
     {
-        ImGui::TextHeading(LOCALE_GET("reference_device").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("reference_device").c_str());
         float descStartY = ImGui::GetCursorPosY();
         ImGui::TextWrappedDisabled(refDesc.c_str());
         ImGui::SetCursorPosY(descStartY + maxDescHeight + style.ItemSpacing.y);
@@ -256,7 +256,7 @@ inline void buildDeviceSelection(spacecal::TrackingSystemCalibration& calibratio
 
     ImGui::BeginCard("right device pane", paneSize, ImGuiChildFlags_Borders);
     {
-        ImGui::TextHeading(LOCALE_GET("target_device").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("target_device").c_str());
         float descStartY = ImGui::GetCursorPosY();
         ImGui::TextWrappedDisabled(targetDesc.c_str());
         ImGui::SetCursorPosY(descStartY + maxDescHeight + style.ItemSpacing.y);
@@ -345,7 +345,7 @@ inline void buildCalibrationCommonControls(spacecal::TrackingSystemCalibration& 
     }
 
     // continuous calibration would pause these and throw away the base station poses they hold on to
-    const bool bAutoCalibration = calibration.holdBaseStations || calibration.realignAfterSleep || calibration.realignAfterRestart;
+    const bool bAutoCalibration = calibration.holdBaseStations || calibration.movesTrackersBack();
 
     ImGui::SameLine();
     ImGui::BeginDisabled(bAutoCalibration);
@@ -450,13 +450,15 @@ inline void drawTroubleshootView()
         default:
             // need to pass by ref, cant pass as literal value
             uint32_t dwVrErr = (uint32_t)eVrErr;
-            ImGui::TextWrapped(LOCALE_FORMAT("vr_troubleshooting_generic", dwVrErr, eVrErr).c_str());
+            ImGui::TextWrapped("%s", LOCALE_FORMAT("vr_troubleshooting_generic", dwVrErr, eVrErr).c_str());
             break;
         }
     } else if (!CalibrationManager::getInstance()->getIpcClient().IsConnected()) {
         ImGui::TextWrapped("%s", LOCALE_GET("ipc_unavailable").c_str());
 
-        if (VRState::getInstance()->isSpaceCalibratorDriverAvailable() && VRState::getInstance()->isConflictingDriverInstalled()) {
+        // looks through SteamVR's folders, so only once
+        static const bool s_hasConflict = VRState::getInstance()->isSpaceCalibratorDriverAvailable() && VRState::getInstance()->isConflictingDriverInstalled();
+        if (s_hasConflict) {
             if (ImGui::Button(fmt::format("{} {}", ICON_MS_CONSTRUCTION, LOCALE_GET("ipc_unvailable_auto_fix")).c_str())) {
                 VRState::getInstance()->removeConflictingDrivers();
                 VRState::getInstance()->registerSpaceCalibratorDriver();
@@ -862,9 +864,9 @@ void page_calibration(double currentTime)
 
             // status card drawing
             {
-                ImGui::BeginCard(fmt::format("calibration_status__", i).c_str());
+                ImGui::BeginCard(fmt::format("calibration_status__{}", i).c_str());
 
-                ImGui::TextHeading(fmt::format("{} {}", szCalibrationStatusIcon, LOCALE_GET(szCalibrationStatusMessage)).c_str());
+                ImGui::TextHeading("%s", fmt::format("{} {}", szCalibrationStatusIcon, LOCALE_GET(szCalibrationStatusMessage)).c_str());
                 ImGui::TextWrappedDisabled(LOCALE_GET(szCalibrationStatusDescription).c_str());
 
                 if (calibration.isContinuousCalibration()) {
@@ -937,7 +939,7 @@ void page_calibration(double currentTime)
                 // clang-format on
 
                     ImGui::BeginCardDanger("calibration_no_stage_tracking");
-                    ImGui::TextWrapped(LOCALE_GET("calibration_warning_stage_tracking_disabled").c_str());
+                    ImGui::TextWrapped("%s", LOCALE_GET("calibration_warning_stage_tracking_disabled").c_str());
 
                     if (g_state.bIsSettingsAdvanced) {
                         if (ImGui::IconButton(ICON_MS_VISIBILITY_OFF, LOCALE_GET("calibration_warning_stage_tracking_disabled_ignore_button").c_str())) {
@@ -957,9 +959,15 @@ void page_calibration(double currentTime)
 
                 bool bNeedsToUpdateCalibration = false;
 
+                // to go back to when something that isn't a number is typed in
+                const Eigen::Quaterniond rotationBefore = calibration.calibratedRotation;
+                const Eigen::Vector3d translationBefore = calibration.calibratedTranslation;
+                const Eigen::Vector3d degreesBefore(calibration.editingRotationYawDeg, calibration.editingRotationPitchDeg, calibration.editingRotationRollDeg);
+                const double scaleBefore = calibration.calibratedScale;
+
                 ImGui::BeginDisabled(calibration.isContinuousCalibration());
 
-                ImGui::TextHeading(LOCALE_GET("edit_calibration_rotation").c_str());
+                ImGui::TextHeading("%s", LOCALE_GET("edit_calibration_rotation").c_str());
 
                 ImGui::TextWithWidth(LOCALE_GET("edit_calibration_yaw").c_str(), width);
                 ImGui::SameLine();
@@ -968,11 +976,11 @@ void page_calibration(double currentTime)
                 ImGui::TextWithWidth(LOCALE_GET("edit_calibration_roll").c_str(), width);
 
                 ImGui::PushItemWidth(widthF);
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Yaw", &calibration.editingRotationYawDeg, 0.1, 1.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Yaw", &calibration.editingRotationYawDeg, 0.1, 1.0, "%.8f");
                 ImGui::SameLine();
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Pitch", &calibration.editingRotationPitchDeg, 0.1, 1.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Pitch", &calibration.editingRotationPitchDeg, 0.1, 1.0, "%.8f");
                 ImGui::SameLine();
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Roll", &calibration.editingRotationRollDeg, 0.1, 1.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Roll", &calibration.editingRotationRollDeg, 0.1, 1.0, "%.8f");
 
                 if (bNeedsToUpdateCalibration) {
                     // convert back to radians and commit the quaternion back
@@ -989,7 +997,7 @@ void page_calibration(double currentTime)
                     // clang-format on
                 }
 
-                ImGui::TextHeading(LOCALE_GET("edit_calibration_position").c_str());
+                ImGui::TextHeading("%s", LOCALE_GET("edit_calibration_position").c_str());
 
                 ImGui::TextWithWidth(LOCALE_GET("edit_calibration_x").c_str(), width);
                 ImGui::SameLine();
@@ -997,18 +1005,31 @@ void page_calibration(double currentTime)
                 ImGui::SameLine();
                 ImGui::TextWithWidth(LOCALE_GET("edit_calibration_z").c_str(), width);
 
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##X", &calibration.calibratedTranslation(0), 1.0, 10.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##X", &calibration.calibratedTranslation(0), 1.0, 10.0, "%.8f");
                 ImGui::SameLine();
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Y", &calibration.calibratedTranslation(1), 1.0, 10.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Y", &calibration.calibratedTranslation(1), 1.0, 10.0, "%.8f");
                 ImGui::SameLine();
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Z", &calibration.calibratedTranslation(2), 1.0, 10.0, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Z", &calibration.calibratedTranslation(2), 1.0, 10.0, "%.8f");
 
                 ImGui::EndDisabled();
                 ImGui::PopItemWidth();
 
-                ImGui::TextHeading(LOCALE_GET("edit_calibration_scale").c_str());
+                ImGui::TextHeading("%s", LOCALE_GET("edit_calibration_scale").c_str());
 
-                bNeedsToUpdateCalibration = bNeedsToUpdateCalibration || ImGui::InputDouble("##Scale", &calibration.calibratedScale, 0.0001, 0.01, "%.8f");
+                bNeedsToUpdateCalibration |= ImGui::InputDouble("##Scale", &calibration.calibratedScale, 0.0001, 0.01, "%.8f");
+
+                // "nan" and "inf" are numbers to the text boxes, and a scale of 0 puts every tracker in one spot
+                const bool bUsable = calibration.calibratedRotation.coeffs().allFinite() && calibration.calibratedTranslation.allFinite()
+                    && std::isfinite(calibration.calibratedScale) && calibration.calibratedScale > 0.0;
+                if (!bUsable) {
+                    calibration.calibratedRotation = rotationBefore;
+                    calibration.calibratedTranslation = translationBefore;
+                    calibration.calibratedScale = scaleBefore;
+                    calibration.editingRotationYawDeg = degreesBefore(0);
+                    calibration.editingRotationPitchDeg = degreesBefore(1);
+                    calibration.editingRotationRollDeg = degreesBefore(2);
+                    bNeedsToUpdateCalibration = false;
+                }
 
                 // update instantly to show the user the edited calibration
                 if (bNeedsToUpdateCalibration) {
@@ -1025,7 +1046,7 @@ void page_calibration(double currentTime)
                 if (calibration.isValidCalibration() && !calibration.isActive && !calibration.devicesAreValid()) {
                     ImGui::BeginCardDanger("calibration_invalid");
                     std::string szTrackingSystemUiName = getTrackingSystemFriendlyName(calibration.referenceDevice.trackingSystem);
-                    ImGui::TextWrapped(LOCALE_FORMAT("calibration_error_reference_hmd_missing", szTrackingSystemUiName).c_str());
+                    ImGui::TextWrapped("%s", LOCALE_FORMAT("calibration_error_reference_hmd_missing", szTrackingSystemUiName).c_str());
                     ImGui::EndCardDanger();
                 }
 
@@ -1062,7 +1083,7 @@ void page_settings(double currentTime)
     // base station power management
     ImGui::BeginCard("base_station_power_management");
     {
-        ImGui::TextHeading(LOCALE_GET("base_station_power_management").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("base_station_power_management").c_str());
 
         const float fCheckboxTextIndent = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemSpacing.x;
         const char* bsPowerEnableDescKey = g_state.bBaseStationPowerManagementOffModeIsSleep
@@ -1102,7 +1123,7 @@ void page_settings(double currentTime)
         ImGui::Unindent(fCheckboxTextIndent);
         ImGui::EndDisabled();
 
-        ImGui::TextWrapped(LOCALE_GET("base_stations_power_mgmt_warning").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("base_stations_power_mgmt_warning").c_str());
     }
     ImGui::EndCard();
 
@@ -1120,7 +1141,7 @@ void page_settings(double currentTime)
     ImGui::SetNextWindowPos(center, ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(450.0f, 220.0f), ImGuiCond_Appearing);
     if (ImGui::BeginPopupModal("##settings_reset_modal", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove)) {
-        ImGui::TextTitle(LOCALE_GET("settings_reset").c_str());
+        ImGui::TextTitle("%s", LOCALE_GET("settings_reset").c_str());
         ImGui::TextWrappedDisabled(LOCALE_GET("settings_reset_confirm").c_str());
 
         // anchor to bottom
@@ -1146,7 +1167,22 @@ void page_settings(double currentTime)
         ImGui::PushStyleColor(ImGuiCol_ButtonActive, ImVec4(0.75f, 0.38f, 0.42f, 1.0f));
         ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.72f, 0.32f, 0.36f, 1.0f));
         if (ImGui::IconButton(ICON_MS_DELETE_FOREVER, LOCALE_GET("settings_reset_yes").c_str())) {
+            // What's in use has to go too. It stayed, so the trackers kept the old calibration, and the next thing that
+            // got saved wrote that calibration and its switches back into the file
+            auto* pManager = CalibrationManager::getInstance();
+            for (size_t i = 0; i < pManager->getCalibrationCount(); i++) {
+                auto& calibration = pManager->getCalibration(i);
+                calibration.state = CalibrationState::NONE;
+                calibration.wantedUpdateInterval = 1.0;
+                calibration.clearCurrentCalibration();
+                calibration.reset();
+            }
             ConfigurationManager::getInstance()->resetConfiguration();
+            pManager->loadConfig();
+            for (auto& baseStation : g_state.aBaseStations) {
+                baseStation.bIsEditing = false;
+                baseStation.szNickname.assign(512, '\0');
+            }
             ConfigurationManager::getInstance()->saveConfiguration();
             ImGui::CloseCurrentPopup();
         }
@@ -1182,7 +1218,7 @@ void page_base_station_management(double currentTime)
     if (!bluetooth::is_bluetooth_available()) {
         ImGui::TextDisabled(ICON_MS_BLUETOOTH_DISABLED "  ");
         ImGui::SameLine();
-        ImGui::TextDisabled(LOCALE_GET("base_stations_no_bluetooth").c_str());
+        ImGui::TextDisabled("%s", LOCALE_GET("base_stations_no_bluetooth").c_str());
         buildBaseStationRescanButton(currentTime);
         return;
     }
@@ -1193,7 +1229,7 @@ void page_base_station_management(double currentTime)
     if (dwBaseStationCount > 0) {
         if (bluetooth::do_base_station_channels_collide()) {
             ImGui::BeginCardDanger("base_station_collision");
-            ImGui::TextWrapped(LOCALE_GET("base_stations_warning_collision").c_str());
+            ImGui::TextWrapped("%s", LOCALE_GET("base_stations_warning_collision").c_str());
 
             if (ImGui::IconButton(ICON_MS_HANDYMAN, LOCALE_GET("base_stations_action_fix_collisions").c_str())) {
                 bluetooth::auto_assign_base_station_channels();
@@ -1217,7 +1253,7 @@ void page_base_station_management(double currentTime)
     }
 
     if (dwBaseStationCount < 1) {
-        ImGui::TextDisabled(LOCALE_GET("base_stations_none_found").c_str());
+        ImGui::TextDisabled("%s", LOCALE_GET("base_stations_none_found").c_str());
         buildBaseStationRescanButton(currentTime);
     } else {
         uint16_t activeChannelsMask = 0; // bitwise mask; we have 16 channels on 2.0s so only up to 16 unique bits (slots) to use
@@ -1271,7 +1307,7 @@ void page_base_station_management(double currentTime)
                     const float textOffsetY = (pillHeight - ImGui::GetFontSize()) * 0.5f;
                     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + textOffsetY);
                     ImGui::AlignTextToFramePadding();
-                    ImGui::TextHeading(LOCALE_GET("base_stations_nickname").c_str());
+                    ImGui::TextHeading("%s", LOCALE_GET("base_stations_nickname").c_str());
                     ImGui::SameLine();
                     ImGui::InputTextEx(
                         fmt::format("##Heading__{}", base_station.szSerialNumber).c_str(),
@@ -1638,8 +1674,10 @@ static void buildSelfHelpGuide(const bool open)
         { "Everything is off after the headset slept", "Put on your trackers or pick up your controllers, then stand upright for a few seconds. The controllers buzz when everything was moved back. Still off? Calibrate again. If it keeps happening, turn off \"Fix the trackers after the headset sleeps\"." },
         { "Everything is off or turned after SteamVR restarted", "Stand upright for a few seconds and wait for the buzz. If you redrew your room boundary, calibrate again. If it keeps happening, turn off \"Fix the trackers after SteamVR restarts\"." },
         { "Trackers drift or hop while you play", "Check that \"Hold base stations still\" is on and says that it's holding your base stations. If it says that it isn't working yet, do what it says there." },
-        { "Trackers are off after a base station moved", "Calibrate again. You don't need to turn anything off." },
-        { "Trackers moved when I held my arms out", "Turn off \"Also fix them with a T-pose\", then calibrate again." },
+        { "Trackers are all off to one side after a walk-out or after SteamVR starts", "Stand upright and look ahead for about 30 seconds, and they get moved back. Turn a bit while you do. If that doesn't help, step out and back in and hold a T-pose, if you turned on \"Fix them yourself with a T-pose\", or calibrate again. If it moves them to the wrong place, turn off \"Fix the trackers after a walk-out\", or \"Remember how you wear them\" if it happened after SteamVR started." },
+        { "Trackers are all a bit too high or too low", "Turn on \"Fix their height too\". Then stand straight and look ahead for about 30 seconds after your headset wakes up or SteamVR starts. It only knows your height from after your last calibration, so if they were already off before you turned it on, calibrate once. If it moves them to the wrong height, turn it off." },
+        { "Trackers are turned around me, feet point the wrong way", "Your headset started in a room it didn't recognize. Turn on \"Fix a big turn when you take a few steps\". Then, within ten minutes after SteamVR starts or your headset wakes up, walk two or three steps and back with your trackers on, and wait for the buzz. If you missed the ten minutes, take your headset off for ten seconds and put it back on. If they're still off after that, calibrate again." },
+        { "Trackers moved when I held my arms out", "Turn off \"Also fix them with a T-pose\" and \"Fix them yourself with a T-pose\", then calibrate again." },
         { "A calibration stops after 30 seconds", "A device isn't tracking, and the message says which one. Turn it on or move it into view, then calibrate again. Your previous calibration is kept." },
         { "Identify does nothing on a tracker", "Identify makes devices buzz, and trackers can't. To make a tracker's light blink, open Manage Trackers in SteamVR's settings and click Identify Tracker. Controllers do buzz." },
         { "The floor is too high or too low", "Adjust the floor height in your headset's play area settings. The tracking fixes don't change it." },
@@ -1648,7 +1686,7 @@ static void buildSelfHelpGuide(const bool open)
         { "The mouse moves or clicks by itself in the SteamVR menu", "Turn off \"Index pointer for the desktops in the SteamVR menu\"." },
         { "The Index pointer is missing or clicks in the wrong place", "It only works on your desktops, not on the buttons around them. If you connected or moved a monitor, restart SteamVR. If it still clicks in the wrong place, turn it off and send a debug report." },
 #endif
-        { "All my trackers are off the same way after a base station got bumped", "Calibrate again. SteamVR doesn't notice a moved base station, so the trackers stay off until you do. With \"Warn if a base station gets moved\" on, Space Calibrator lights up in the taskbar when it happens." },
+        { "All my trackers are off the same way after a base station got moved or bumped", "Calibrate again, you don't need to turn anything off. SteamVR doesn't notice a moved base station, so the trackers stay off until you do. With \"Warn if a base station gets moved\" on, Space Calibrator lights up in the taskbar when it happens." },
         { "Something stopped working after I changed my devices", "Restart SteamVR. If your trackers are off after that, calibrate again." },
         { "The window disappears after a few seconds", "It's in the taskbar. Turn off \"Start minimized\" to keep it open." },
     };
@@ -1706,7 +1744,7 @@ static void buildDebugReportCard()
             platform::launchWebpage(SPACECAL_FORK_ISSUES_URL);
     }
     if (status == debug_report::Status::Done) {
-        ImGui::TextWrapped("Saved to your desktop: %s", debug_report::result().filename().string().c_str());
+        ImGui::TextWrapped("Saved to your desktop: %s", util::toUtf8(debug_report::result().filename()).c_str());
         if (s_wasWorking && !g_state.bIsRunningInOverlay)
             platform::showFileInFileBrowser(debug_report::result());
     } else if (status == debug_report::Status::Failed) {
@@ -1731,7 +1769,7 @@ static void buildExperimentalQuestion()
     if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
         return;
     ImGui::TextTitle("Turn on the experimental features?");
-    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps or SteamVR restarts. They also tell you when a base station gets bumped.");
+    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps, SteamVR restarts, or you walk out and back in. They also tell you when a base station gets bumped.");
     ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the Tracking Fixes page.");
     ImGui::Spacing();
     const bool yes = ImGui::Button("Turn them on");
@@ -1740,7 +1778,10 @@ static void buildExperimentalQuestion()
     if (yes || no) {
         if (yes) {
             auto& c = pManager->getCalibration(0);
-            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = true;
+            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = c.rememberWornTrackers = c.undoHeadsetJumps = true;
+#if OS_WINDOWS
+            c.restartStuckTrackers = true;
+#endif
             pConfig->warn_station_moves = true;
         }
         pConfig->experimental_offered = true;
@@ -1795,7 +1836,7 @@ static void buildTurnEverythingOff()
     auto& c = pManager->getCalibration(0);
     ImGui::BeginDisabled(c.isCalibrating());
     if (ImGui::Button("Turn everything off")) {
-        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = false;
+        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = c.realignHeight = c.realignTurnFromWalk = c.realignManualTPose = c.rememberWornTrackers = c.undoHeadsetJumps = c.restartStuckTrackers = false;
         pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = pConfig->system_button_opens_menu = pConfig->desktop_pointer = pConfig->warn_station_moves = false;
         pConfig->auto_launch_set_up = pConfig->index_fixes_set_up = true;
         if (VRState::getInstance()->isAutoLaunchEnabled())
@@ -1846,7 +1887,7 @@ void page_extras(double currentTime)
         }
 
         auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
-        if (ImGui::CheckboxWithDescription("Warn if a base station gets moved", &pConfig->warn_station_moves, "This tells you when a base station was bumped or moved, which leaves all your trackers off by the same amount until you calibrate again. Space Calibrator's taskbar button lights up, and the Calibration page says to calibrate again. It's silent, never jumps in front of other windows, and doesn't change your tracking. It notices it when your trackers and headset hold still for a moment after the bump."))
+        if (ImGui::CheckboxWithDescription("Warn if a base station gets moved", &pConfig->warn_station_moves, "This tells you when a base station was bumped or moved, which leaves all your trackers off by the same amount until you calibrate again. Space Calibrator's taskbar button lights up, and the Calibration page says to calibrate again. It's silent, never jumps in front of other windows, and doesn't change your tracking. It notices it when your trackers and headset hold still for a moment after the bump. It needs at least three trackers or base station controllers."))
             ConfigurationManager::getInstance()->saveConfiguration();
         if (pConfig->warn_station_moves && c.stationMoved)
             ImGui::TextWrappedColored(warning, "A base station looks moved. Calibrate again to fix your trackers.");
@@ -1856,10 +1897,20 @@ void page_extras(double currentTime)
         ImGui::BeginDisabled(!c.realignAfterSleep);
         changed |= ImGui::CheckboxWithDescription("Also fix them with a T-pose", &c.realignWithTPose, "This fixes trackers that are still off after a headset sleep, when the room boundary couldn't be used to move them back. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs the headset sleep fix above.");
         ImGui::EndDisabled();
-        changed |= ImGui::CheckboxWithDescription("Fix them with a T-pose after a walk-out", &c.realignAnyTimeTPose, "This fixes trackers that come back all off to one side after you walk out of your base stations' view, after the headset sleeps, or after you take it off and put it back on. For 2 minutes after that, stand the way you normally do, look straight ahead, and hold a T-pose for about 3 seconds. A quick wobble is fine. It looks every half second during those 2 minutes and doesn't check at all otherwise. It only moves the trackers when they all agree they're about 3 inches or more off in the same direction, so a sloppy pose does nothing. It fixes them sideways, not height or turn. VRChat's own T-pose calibration in that time can also set it off.");
+        changed |= ImGui::CheckboxWithDescription("Fix the trackers after a walk-out", &c.realignAnyTimeTPose, "This fixes trackers that come back all off to one side after you walk out of your base stations' view, or after you take your headset off and put it back on. You don't have to do anything. The next time you've stood upright for 20 seconds, it compares where your trackers are with where you usually wear them. If they're about 3.5 inches or more off, it keeps looking until it's sure, and then moves them back once. It can only be sure once you've turned a bit, because leaning on something looks the same until then. It doesn't check while you sit or lie down, it waits until you stand up. It needs a tracker on your waist or hip and one on each foot, more are fine, and about two minutes of standing and moving around first. It fixes them sideways, not height or turn.");
+        changed |= ImGui::CheckboxWithDescription("Remember how you wear them", &c.rememberWornTrackers, "This fixes trackers that are all off to one side right after SteamVR starts. It remembers where you wear them and does the same check as above once, the first time you stand. It needs the same trackers, and it starts over when you calibrate.");
+        ImGui::BeginDisabled(!c.realignAnyTimeTPose && !c.rememberWornTrackers);
+        changed |= ImGui::CheckboxWithDescription("Fix their height too", &c.realignHeight, "This fixes trackers that are all a bit too high or too low, like feet that float or sink into the floor, after your headset slept or SteamVR restarted. The two checks above then also compare how far your trackers are below your head while you stand straight, which doesn't depend on where your headset thinks the floor is. If they're about an inch too low, or two inches too high, they get moved up or down once. Slouching or bending your knees doesn't set it off. It needs one of the two fixes above, a tracker on your waist or hip and one on each foot.");
+        ImGui::EndDisabled();
+        changed |= ImGui::CheckboxWithDescription("Fix a big turn when you take a few steps", &c.realignTurnFromWalk, "This fixes trackers that are turned around you, like feet that point the wrong way or legs that go off to the side when you step forward. That happens when your headset starts in a room it doesn't recognize. Walk two or three steps in any direction and back, with your trackers on. Your headset and your trackers cross the room together, so the two paths show how far they're turned, and they get turned back once, to within about 2 degrees. It only listens for ten minutes after SteamVR starts or your headset wakes up, and it only acts on a turn of about 12 degrees or more. It works with any trackers, however you wear them. With \"Remember how you wear them\" on, it also puts them back in the right spot.");
+        changed |= ImGui::CheckboxWithDescription("Fix them yourself with a T-pose", &c.realignManualTPose, "This is for when you can see that your trackers are off. Stand upright, look straight ahead, and hold a T-pose for about three seconds. If they're about 3 inches or more off, they get moved back at once. It only listens for five minutes after something that can move your trackers: walking back in, putting your headset on, SteamVR starting, or your room moving. If you missed that, step out of your base stations' view and back in. It needs a tracker on your waist or hip and one on each foot, and about two minutes of standing and moving around first. A T-pose you do for something else in that time, like calibrating in VRChat, counts too. It fixes them sideways and in height, not turn.");
+        changed |= ImGui::CheckboxWithDescription("Undo jumps when the headset loses its place", &c.undoHeadsetJumps, "This fixes all your trackers ending up in the wrong place, like below the floor, after your headset loses track of the room for a moment, for example while you're in another room. When the headset jumps and SteamVR moves your room at the same time, your trackers get moved by exactly as much. You don't have to do anything. Resetting your floor or your room yourself doesn't set it off.");
+#if OS_WINDOWS
+        changed |= ImGui::CheckboxWithDescription("Restart a tracker that comes back below the floor", &c.restartStuckTrackers, "This fixes one tracker ending up below the floor after you walk out of your base stations' view and back, while the others are fine. You don't have to do anything. Once it has been more than 2 inches below the floor for 10 seconds, SteamVR works out again where it is. Stand still while it does if you can. That tracker is gone for about 12 seconds and then comes back by itself. It tries twice at most. It can't tell when a tracker is wrong but above the floor, and it does nothing when several are below it. It only works with trackers that have their own wireless receiver, like Vive Trackers.");
+#endif
         if (changed)
             pManager->saveConfig();
-        if (c.realignAfterSleep || c.realignAfterRestart || c.realignAnyTimeTPose) {
+        if (c.movesTrackersBack()) {
             ImGui::TextWrappedDisabled("The controllers buzz when the trackers were moved, and give a short tick if nothing needed fixing.");
             if (c.isContinuousCalibration()) {
                 ImGui::TextDisabled("Not needed while continuous calibration is on.");
@@ -1940,7 +1991,7 @@ void page_fixes(double currentTime)
     ImGui::EndCard();
 
     ImGui::BeginCard("extras_app");
-    ImGui::TextHeading(LOCALE_GET("settings_startup").c_str());
+    ImGui::TextHeading("%s", LOCALE_GET("settings_startup").c_str());
     ImGui::BeginDisabled(!canAutoLaunch);
     if (ImGui::CheckboxWithDescription(LOCALE_GET("settings_auto_launch").c_str(), &autoLaunch, LOCALE_GET("settings_auto_launch_description").c_str())) {
         VRState::getInstance()->setAutoLaunch(autoLaunch);
@@ -1957,18 +2008,10 @@ void page_fixes(double currentTime)
     }
     if (pLogger && ImGui::CheckboxWithDescription("Toggle debug file deletion", &pLogger->settings.deleteOld, "This fixes debug files filling up your disk. Only the last two recordings are kept. Turn it off to keep the last ten. Recordings from before you had this feature are always kept."))
         pLogger->saveSettings();
-    changed |= ImGui::CheckboxWithDescription("Show re-entry logger", &pConfig->show_reentry_logger, "This adds a page below About that shows what debugging records while you play. You don't need it to send a debug report. Hiding it doesn't turn debugging off.");
     ImGui::EndCard();
 
     if (changed)
         ConfigurationManager::getInstance()->saveConfiguration();
-}
-
-void page_reentry_logger(double currentTime)
-{
-    if (auto* pReentryLogger = reentry::ReentryLogger::getInstance()) {
-        pReentryLogger->drawPage(currentTime);
-    }
 }
 
 void page_about(double currentTime)
@@ -1977,13 +2020,13 @@ void page_about(double currentTime)
 
     ImGui::TextTitle("%s", LOCALE_GET("about_title").c_str());
 
-    ImGui::Text(LOCALE_GET("about_description").c_str());
-    ImGui::TextWrapped(LOCALE_GET("about_view_source_info").c_str());
+    ImGui::Text("%s", LOCALE_GET("about_description").c_str());
+    ImGui::TextWrapped("%s", LOCALE_GET("about_view_source_info").c_str());
 
     ImGui::Dummy(ImVec2(0, k_SPACING));
 
-    ImGui::TextHeading(LOCALE_GET("about_contributors_title").c_str());
-    ImGui::TextWrapped(LOCALE_GET("about_contributors_description").c_str());
+    ImGui::TextHeading("%s", LOCALE_GET("about_contributors_title").c_str());
+    ImGui::TextWrapped("%s", LOCALE_GET("about_contributors_description").c_str());
     ImGui::BulletText("pushrax");
     ImGui::BulletText("bd_");
     ImGui::BulletText("ArticFox");
@@ -1993,8 +2036,8 @@ void page_about(double currentTime)
 
     ImGui::Dummy(ImVec2(0, k_SPACING));
 
-    ImGui::TextHeading(LOCALE_GET("about_translators_title").c_str());
-    ImGui::TextWrapped(LOCALE_GET("about_translators_description").c_str());
+    ImGui::TextHeading("%s", LOCALE_GET("about_translators_title").c_str());
+    ImGui::TextWrapped("%s", LOCALE_GET("about_translators_description").c_str());
 
     if (ImGui::BeginTable("credits_table", 2, ImGuiTableFlags_None)) {
         ImGui::TableNextColumn();
@@ -2039,14 +2082,21 @@ void page_about(double currentTime)
     ImGui::PopStyleVar();
     ImGui::Dummy(ImVec2(0, k_SPACING));
 
-    ImGui::TextHeading(LOCALE_GET("about_licenses_title").c_str());
-    ImGui::TextWrapped(LOCALE_GET("about_licenses_description").c_str());
+    ImGui::TextHeading("%s", LOCALE_GET("about_licenses_title").c_str());
+    ImGui::TextWrapped("%s", LOCALE_GET("about_licenses_description").c_str());
 
     // throw it in a child container for funny box to make it clear this is a massive read-only block of text
     if (ImGui::BeginChild("##licenses_box", ImVec2(ImGui::GetContentRegionAvail().x - ImGui::GetStyle().WindowPadding.x, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
         ImGui::TextUnformatted(g_licenses_text.data(), g_licenses_text.data() + g_licenses_text.size());
     }
     ImGui::EndChild();
+}
+
+// a picture that didn't load gives a card without one: drawing it crashed
+static ImTextureID previewTexture(const size_t idx)
+{
+    const renderer::TextureHandle_t hTexture = g_state.textures[idx].hTexture;
+    return hTexture == renderer::k_INVALID_TEXTURE_HANDLE ? ImTextureID {} : (ImTextureID)hTexture;
 }
 
 // tutorial page
@@ -2056,6 +2106,9 @@ void page_tutorial(double currentTime)
 
 #define DRAW_IMAGE(label, idx)                                                                                                                              \
     do {                                                                                                                                                    \
+        /* one that didn't load is left out: drawing it crashed */                                                                                          \
+        if (g_state.textures[idx].hTexture == renderer::k_INVALID_TEXTURE_HANDLE)                                                                           \
+            break;                                                                                                                                          \
         if (ImGui::BeginChild((label), ImVec2(-1.0f, (float)g_state.textures[idx].dwHeight))) {                                                             \
             ImVec2 avail = ImGui::GetContentRegionAvail();                                                                                                  \
             ImGui::SetCursorPos(ImVec2((avail.x - (float)g_state.textures[idx].dwWidth) * 0.5f, (avail.y - (float)g_state.textures[idx].dwHeight) * 0.5f)); \
@@ -2078,7 +2131,7 @@ void page_tutorial(double currentTime)
         if (ImGui::InformationButton(ICON_MS_TARGET,
                 LOCALE_GET("learn_card_standard_calibration").c_str(),
                 LOCALE_GET("learn_card_standard_calibration_description").c_str(),
-                g_state.textures[EImageId_Learn_Preview_Standard].hTexture,
+                previewTexture(EImageId_Learn_Preview_Standard),
                 ImVec2(k_PREVIEW_IMAGE_SIZE_PIXELS, k_PREVIEW_IMAGE_SIZE_PIXELS))) {
             g_state.dwSelectedLearnPage = LearnPage_Standard;
         }
@@ -2087,7 +2140,7 @@ void page_tutorial(double currentTime)
         if (ImGui::InformationButton(ICON_MS_CYCLE,
                 LOCALE_GET("learn_card_continuous_calibration").c_str(),
                 LOCALE_GET("learn_card_continuous_calibration_description").c_str(),
-                g_state.textures[EImageId_Learn_Preview_Continuous].hTexture,
+                previewTexture(EImageId_Learn_Preview_Continuous),
                 ImVec2(k_PREVIEW_IMAGE_SIZE_PIXELS, k_PREVIEW_IMAGE_SIZE_PIXELS))) {
             g_state.dwSelectedLearnPage = LearnPage_Continuous;
         }
@@ -2096,7 +2149,7 @@ void page_tutorial(double currentTime)
         if (ImGui::InformationButton(ICON_MS_SENSORS,
                 LOCALE_GET("learn_card_base_station_management").c_str(),
                 LOCALE_GET("learn_card_base_station_management_description").c_str(),
-                g_state.textures[EImageId_Learn_Preview_BaseStations].hTexture,
+                previewTexture(EImageId_Learn_Preview_BaseStations),
                 ImVec2(k_PREVIEW_IMAGE_SIZE_PIXELS, k_PREVIEW_IMAGE_SIZE_PIXELS))) {
             g_state.dwSelectedLearnPage = LearnPage_BaseStations;
         }
@@ -2105,7 +2158,7 @@ void page_tutorial(double currentTime)
         if (ImGui::InformationButton(ICON_MS_HANDHELD_CONTROLLER,
                 LOCALE_GET("learn_card_ui_tour").c_str(),
                 LOCALE_GET("learn_card_ui_tour_description").c_str(),
-                g_state.textures[EImageId_Learn_Preview_UITour].hTexture,
+                previewTexture(EImageId_Learn_Preview_UITour),
                 ImVec2(k_PREVIEW_IMAGE_SIZE_PIXELS, k_PREVIEW_IMAGE_SIZE_PIXELS))) {
             g_state.dwSelectedLearnPage = LearnPage_UITour;
         }
@@ -2116,130 +2169,130 @@ void page_tutorial(double currentTime)
         break;
     }
     case LearnPage_Standard: {
-        ImGui::TextHeading(LOCALE_GET("learn_card_standard_calibration").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_card_standard_calibration").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_desc").c_str());
         ImGui::Spacing();
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_standard_select_devices_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_select_devices_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_standard_select_devices_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_select_devices_desc").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_ref_device").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_ref_device").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_target_device").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_target_device").c_str());
         ImGui::Spacing();
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_standard_perform_title").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_standard_perform_title").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_perform_step1").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_perform_step1").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_perform_step2").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_perform_step2").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_perform_step3").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_perform_step3").c_str());
         ImGui::Spacing();
 
         // @TODO: video demonstrating calibration method
         DRAW_IMAGE("calibrate_diagram", EImageId_LearnStandard_CalibrateDiagram);
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_standard_speeds_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_speeds_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_standard_speeds_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_speeds_desc").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_speed_fast").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_speed_fast").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_speed_slow").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_speed_slow").c_str());
 
         ImGui::Spacing();
         ImGui::Spacing();
 
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_completion_note").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_completion_note").c_str());
         ImGui::Spacing();
 
         ImGui::BeginCardDanger("learn_note_drift");
-        ImGui::TextHeading(LOCALE_GET("learn_page_standard_drift_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_standard_drift_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_standard_drift_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_standard_drift_desc").c_str());
         ImGui::EndCardDanger();
 
         break;
     }
     case LearnPage_Continuous: {
-        ImGui::TextHeading(LOCALE_GET("learn_card_continuous_calibration").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_desc1").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_desc2").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_card_continuous_calibration").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_desc1").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_desc2").c_str());
         ImGui::BeginCardDanger("info_dedicated_tracker_cont_cal");
-        ImGui::TextHeading(LOCALE_GET("learn_page_continuous_note_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_note_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_continuous_note_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_note_desc").c_str());
         ImGui::EndCardDanger();
         ImGui::Spacing();
         ImGui::Spacing();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_desc3").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_setup_instructions").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_desc3").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_setup_instructions").c_str());
 
         // pic of tracker on virtual VR headset to illustrate mounting
         DRAW_IMAGE("continuous_mount", EImageId_LearnContinuous_Mounting);
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_continuous_should_use_title").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_continuous_should_use_title").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_should_use_standard").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_should_use_standard").c_str());
         ImGui::Bullet();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_should_use_continuous").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_should_use_continuous").c_str());
         ImGui::Spacing();
         ImGui::Spacing();
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_continuous_physical_setup_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_physical_setup_desc1").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_continuous_physical_setup_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_physical_setup_desc1").c_str());
         ImGui::Spacing();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_continuous_physical_setup_desc2").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_continuous_physical_setup_desc2").c_str());
         ImGui::Spacing();
         ImGui::Spacing();
         break;
     }
     case LearnPage_BaseStations: {
-        ImGui::TextHeading(LOCALE_GET("learn_card_base_station_management").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_basestation_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_card_base_station_management").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_basestation_desc").c_str());
         ImGui::Spacing();
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_basestation_1_title").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_basestation_1_title").c_str());
         ImGui::Spacing();
         DRAW_IMAGE("basestation_image_10_front", EImageId_LearnBaseStation_10_Front);
         ImGui::Spacing();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_basestation_1_desc").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_basestation_1_desc").c_str());
         ImGui::Spacing();
         DRAW_IMAGE("basestation_image_10_channel", EImageId_LearnBaseStation_10_Channel);
         ImGui::Spacing();
-        ImGui::TextHeading(LOCALE_GET("learn_page_basestation_2_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_basestation_2_desc1").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_basestation_2_desc2").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_basestation_2_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_basestation_2_desc1").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_basestation_2_desc2").c_str());
         ImGui::Spacing();
         DRAW_IMAGE("basestation_image_20", EImageId_LearnBaseStation_20);
         ImGui::Spacing();
-        ImGui::TextHeading(LOCALE_GET("learn_page_basestation_auto_power_title").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_basestation_auto_power_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_basestation_auto_power_title").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_basestation_auto_power_desc").c_str());
 
         break;
     }
     case LearnPage_UITour: {
-        ImGui::TextHeading(LOCALE_GET("learn_card_ui_tour").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_card_ui_tour").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_desc").c_str());
         ImGui::Spacing();
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_ui_tour_calibration_heading").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_cal_desc1").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_cal_desc2").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_cal_desc3").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_cal_desc4").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_cal_desc5").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_ui_tour_calibration_heading").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_cal_desc1").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_cal_desc2").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_cal_desc3").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_cal_desc4").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_cal_desc5").c_str());
 
         DRAW_IMAGE("ui_tour_0", EImageId_LearnUI_Unk0);
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_ui_tour_base_stations_heading").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_bs_desc").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_ui_tour_base_stations_heading").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_bs_desc").c_str());
         ImGui::Spacing();
 
         DRAW_IMAGE("ui_tour_1", EImageId_LearnUI_Unk1);
 
-        ImGui::TextHeading(LOCALE_GET("learn_page_ui_tour_settings_heading").c_str());
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_settings_desc1").c_str());
+        ImGui::TextHeading("%s", LOCALE_GET("learn_page_ui_tour_settings_heading").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_settings_desc1").c_str());
         ImGui::Spacing();
-        ImGui::TextWrapped(LOCALE_GET("learn_page_ui_tour_settings_desc2").c_str());
+        ImGui::TextWrapped("%s", LOCALE_GET("learn_page_ui_tour_settings_desc2").c_str());
 
         break;
     }
@@ -2250,7 +2303,7 @@ void page_tutorial(double currentTime)
         }
     }
 
-#undef DRAW_DUMMY_IMAGE
+#undef DRAW_IMAGE
 }
 
 // UI CORE LAYOUT
@@ -2308,12 +2361,6 @@ SpaceCalibratorVerticalTab_t g_spaceCalUiTabs[] = {
         .szLocaleKey = "tab_page_about",
         .szIcon = ICON_MS_INFO,
         .fnDrawTab = page_about,
-        .bIsAdvancedTab = false,
-    },
-    {
-        .szLocaleKey = "tab_page_reentry_logger",
-        .szIcon = ICON_MS_TIMELINE,
-        .fnDrawTab = page_reentry_logger,
         .bIsAdvancedTab = false,
     },
 };
@@ -2412,9 +2459,6 @@ inline void drawMainView(double currentTime)
 
     for (size_t i = 0; i < k_SIZE_SPACECAL_UI_TABS; ++i) {
         if (g_spaceCalUiTabs[i].bIsAdvancedTab && !g_state.bIsSettingsAdvanced) {
-            continue;
-        }
-        if (g_spaceCalUiTabs[i].fnDrawTab == page_reentry_logger && !ConfigurationManager::getInstance()->getConfiguration()->show_reentry_logger) {
             continue;
         }
         ImGui::PushID((int)i);

@@ -7,6 +7,7 @@
 #if defined(IS_DRIVER) || defined(IS_OVERLAY)
 #include "log_formatters.h"
 #endif
+#include <filesystem>
 #include <string>
 
 namespace logging {
@@ -17,6 +18,8 @@ extern ::quill::Logger* s_loggerHooking;
 extern ::quill::Logger* s_loggerCalibration;
 extern ::quill::Logger* s_loggerBluetooth;
 void Init(bool isOverlay);
+// the same with the log files in another folder, which is what the test uses
+void InitIn(const std::filesystem::path& logsDirectory, bool isOverlay);
 #ifndef _DEBUG
 constexpr uint32_t CLEAR_LOG_FILES_AFTER_DAYS = 30;
 #else

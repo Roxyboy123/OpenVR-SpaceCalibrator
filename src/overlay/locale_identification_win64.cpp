@@ -371,17 +371,16 @@ Locale LocalisationManager::estimateSystemLocale() const
         for (DWORD i = 0; i < numLangs; i++) {
             size_t langSize = wcslen(langViewPtr);
 
-            // Getting this number took an hour because microsoft thought it would be
-            // wise to only distribute the LCID table as a pdf.
-            constexpr size_t MAX_WINDOWS_LANG_CODE = 16;
-            wchar_t windowsLanguageCode[MAX_WINDOWS_LANG_CODE] = {};
-
-            // Copy current string to windowsLanguageCode, so that we can then look it
-            // up in the clusterfuck above
-            wmemcpy_s(windowsLanguageCode, MAX_WINDOWS_LANG_CODE, langViewPtr,
-                langSize);
-
-            auto it = s_windowsLangLocaleMapping.find(windowsLanguageCode);
+            // looked up as it is. it was copied into 16 characters first, which ends the app right at startup for a
+            // longer name, and Windows allows up to 85
+            auto it = s_windowsLangLocaleMapping.find(langViewPtr);
+            if (it == s_windowsLangLocaleMapping.end()) {
+                // a region that isn't in the list still says which language it is: "de-XX" is German
+                wchar_t language[9] = {};
+                for (size_t c = 0; c < 8 && langViewPtr[c] != 0 && langViewPtr[c] != L'-'; c++)
+                    language[c] = langViewPtr[c];
+                it = s_windowsLangLocaleMapping.find(language);
+            }
             if (it != s_windowsLangLocaleMapping.end()) {
 
                 // Found locale! Use it

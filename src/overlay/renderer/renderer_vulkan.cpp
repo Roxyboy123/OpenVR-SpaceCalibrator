@@ -549,7 +549,7 @@ namespace renderer {
 
     TextureData_t Renderer_Vulkan::loadTexture(const std::string& szFilePath)
     {
-        int width, height, nrChannels;
+        int width = 0, height = 0, nrChannels = 0;
         uintptr_t dwInternalDataIdx = (uintptr_t)-1;
         VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
 
@@ -774,8 +774,8 @@ namespace renderer {
 
         TextureData_t invalidData = {
             .hTexture = k_INVALID_TEXTURE_HANDLE,
-            .dwWidth = (uint32_t)-1,
-            .dwHeight = (uint32_t)-1,
+            .dwWidth = 0,
+            .dwHeight = 0,
             .hInternalData = (uintptr_t)-1,
         };
 

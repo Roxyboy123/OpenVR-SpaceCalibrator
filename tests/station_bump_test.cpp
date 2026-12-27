@@ -171,7 +171,40 @@ static void twoTrackers()
     const Eigen::Vector3d head(0.1, 1.4, -0.7);
     const auto two = std::vector<Eigen::Vector3d> { start()[0], start()[2] };
     CHECK(!hold(d, t, trackers(two), head, 3.0));
-    CHECK(hold(d, t, trackers(knocked(two, 3.3)), head, 3.0));
+    CHECK(!hold(d, t, trackers(knocked(two, 3.3)), head, 3.0)); // could be someone raising both arms
+}
+
+// a real seat shift, 2026-12-24: sitting, both feet and the waist slid 6 to 14 cm the same way in the same
+// instant, as one piece, while leaning took the headset further the same way. Not a bump
+static void shiftingInASeat()
+{
+    Detector d;
+    double t = 0.0;
+    const std::vector<Eigen::Vector3d> before { { -0.584, 0.752, -1.114 }, { -0.229, 0.104, -0.921 }, { -0.389, 0.125, -0.703 } };
+    std::vector<Eigen::Vector3d> after;
+    for (const auto& p : before)
+        after.push_back(p + Eigen::Vector3d(-0.075, 0.0, -0.08));
+    CHECK(!hold(d, t, trackers(before), Eigen::Vector3d(-0.545, 1.254, -0.905), 3.0));
+    CHECK(!hold(d, t, trackers(after), Eigen::Vector3d(-0.692, 1.303, -1.087), 3.0));
+}
+
+// knocked while the person wearing the headset leans the other way, or to the side: still a bump
+static void knockedWhileLeaning()
+{
+    const Eigen::Vector3d head(0.1, 1.4, -0.7);
+    const auto k = knocked(start(), 3.3);
+    Eigen::Vector3d moved = Eigen::Vector3d::Zero();
+    for (size_t i = 0; i < k.size(); i++)
+        moved += (k[i] - start()[i]) / (double)k.size();
+    moved.y() = 0.0;
+    moved.normalize();
+    const Eigen::Vector3d side(-moved.z(), 0.0, moved.x());
+    for (const Eigen::Vector3d& lean : { Eigen::Vector3d(-0.15 * moved), Eigen::Vector3d(0.15 * side) }) {
+        Detector d;
+        double t = 0.0;
+        CHECK(!hold(d, t, trackers(start()), head, 3.0));
+        CHECK(hold(d, t, trackers(k), head + lean, 3.0));
+    }
 }
 
 int main()
@@ -187,6 +220,8 @@ int main()
     trackerLosingTracking();
     needsTheHeadsetAndTwoTrackers();
     twoTrackers();
+    shiftingInASeat();
+    knockedWhileLeaning();
     if (failures == 0)
         std::printf("All station bump tests passed\n");
     return failures == 0 ? 0 : 1;

@@ -1,25 +1,22 @@
 #pragma once
 
-// Re-entry logger.
+// Re-entry logger: the recordings that go into a debug report.
 //
 // Records raw poses from both tracking systems (the headset's own tracking and SteamVR base-station
-// tracking), tracking-loss and re-entry events, and an estimate of the alignment jump on each
-// re-entry, so we can see whether a simple saved offset is enough before building anything smarter.
+// tracking), and events such as trackers getting lost and coming back.
 //
 // Everything runs on the overlay's main thread, driven from CalibrationManager::calibrationTick.
 // Output goes to <config dir>/logs/reentry/<session timestamp>/ as plain CSV files.
 
-#include "reentry_analysis.h"
-
+#include <Eigen/Dense>
 #include <algorithm>
 #include <openvr.h>
 
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
-#include <deque>
 #include <filesystem>
-#include <map>
 #include <string>
-#include <vector>
 
 namespace spacecal::reentry {
 
@@ -76,8 +73,6 @@ public:
     // the main loop should wake at least this often while recording
     [[nodiscard]] double getWantedUpdateInterval() const;
 
-    void drawPage(double currentTime);
-
     LoggerSettings settings;
     void saveSettings() const;
 
@@ -86,13 +81,12 @@ private:
     void clearAfterTurningOff();
     void refreshDevices(double t);
     void logEvent(double t, const std::string& type, int device, const std::string& detail);
-    void writeJump(const JumpMeasurement& jm);
     void writePoseRows(double t, const vr::TrackedDevicePose_t* finalPoses, bool includeReferences);
     void checkCalibrationChange(double t);
     void checkStandingZeroChange(double t);
     void checkBoundaryChange(double t);
     void checkWorldFromDriverChange(double t);
-    void runAnalysis(double t, const vr::TrackedDevicePose_t* finalPoses);
+    void checkTracking(double t, const vr::TrackedDevicePose_t* finalPoses);
     std::string roleLabel(vr::TrackedDeviceIndex_t index) const;
 
     static ReentryLogger* s_instance;
@@ -110,7 +104,6 @@ private:
 
     FILE* m_poses = nullptr;
     FILE* m_events = nullptr;
-    FILE* m_jumps = nullptr;
     FILE* m_devices = nullptr;
     FILE* m_boundary = nullptr;
     std::string m_lastBoundary;
@@ -120,20 +113,18 @@ private:
     bool m_devicesDirty = true;
     double m_lastDeviceRefresh = -1e9;
 
-    // analysis
-    AnalysisSettings m_analysisSettings;
-    std::map<vr::TrackedDeviceIndex_t, TrackerAnalyzer> m_analyzers;
-    double m_headMax = 0.0;
-    bool m_presenceSeen = false; // has the headset ever reported a user present? if never, we can't rely on it
+    struct TrackerState {
+        bool tracking = false;
+        double lostAt = NAN; // unknown until it was lost once
+    };
+    TrackerState m_trackers[vr::k_unMaxTrackedDeviceCount] = {};
     vr::EDeviceActivityLevel m_lastActivity = vr::k_EDeviceActivityLevel_Unknown;
     bool m_headTracking = false;
     bool m_posesHidden = false; // SteamVR is withholding tracker poses from apps
 
     // change detection
-    uint32_t m_calibrationEpoch = 0;
     std::string m_lastCalibrationKey;
     double m_lastCalibrationCheck = -1e9;
-    std::string m_lastCalibrationTransforms;
     vr::HmdMatrix34_t m_lastStandingZero = {};
     bool m_hasStandingZero = false;
     struct WorldFromDriver {
@@ -142,15 +133,6 @@ private:
         Eigen::Vector3d trans = Eigen::Vector3d::Zero();
     };
     WorldFromDriver m_worldFromDriver[vr::k_unMaxTrackedDeviceCount] = {};
-
-public:
-    // for the UI
-    struct RecentEvent {
-        double t;
-        std::string text;
-    };
-    std::deque<RecentEvent> m_recentEvents;
-    std::vector<JumpMeasurement> m_jumpHistory;
 };
 
 }

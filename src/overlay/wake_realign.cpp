@@ -1,7 +1,9 @@
 #include "wake_realign.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <complex>
 #include <map>
 
 namespace spacecal::wake {
@@ -13,8 +15,16 @@ namespace {
     // learning
     constexpr double k_LEARN_INTERVAL_SEC = 0.2;
     constexpr double k_LEARN_MEMORY_SEC = 600.0;
-    constexpr double k_LEARN_MIN_SAMPLES = 240.0;
+    constexpr double k_LEARN_MIN_SAMPLES = 240.0; // same as k_ENOUGH_SAMPLES
+    constexpr double k_SITTING = 0.8; // how far the trackers are below the head, compared with standing
+    constexpr int k_LEARN_STANDING_SAMPLES = 120;
     constexpr double k_MODEL_KEEP_INTERVAL_SEC = 30.0;
+    constexpr double k_TALL = 0.8; // the share of the time they stand less tall than what counts as standing straight
+    constexpr double k_NECK_DOWN_METERS = 0.09, k_NECK_BACK_METERS = 0.11; // from the headset to the top of the neck
+    constexpr double k_TALL_BIN_METERS = 0.005;
+    constexpr int k_TALL_FIRST_BIN = 44; // most of the room is for slouching
+    constexpr int k_TALL_FAR_SAMPLES = 25; // in a row, 5 seconds or more
+    constexpr double k_STRAIGHT_METERS = 0.05; // this close to standing straight counts as standing
     constexpr size_t k_MODELS_KEPT = 3;
 
     // sleeping
@@ -48,15 +58,54 @@ namespace {
     constexpr double k_POSE_HEAD_SWAY_METERS = 0.10;
     constexpr double k_POSE_HAND_SWAY_METERS = 0.20;
 
-    // T-pose after a walk-out
-    constexpr double k_ANYTIME_GLANCE_SEC = 0.5;
-    constexpr double k_ANYTIME_HOLD_SEC = 2.5;
-    constexpr double k_ANYTIME_SLIP_SEC = 0.5;
-    constexpr double k_ANYTIME_WINDOW_SEC = 120.0;
-    constexpr double k_ANYTIME_GONE_SEC = 3.0;
-    constexpr double k_ANYTIME_OFF_METERS = 0.075;
-    constexpr double k_ANYTIME_MAX_DISAGREEMENT_METERS = 0.05;
+    // the check after a walk-out
+    constexpr double k_CHECK_GONE_SEC = 3.0;
+    constexpr double k_CHECK_SAMPLE_SEC = 0.5;
+    constexpr size_t k_CHECK_SAMPLES = 40; // 20 seconds of standing
+    constexpr size_t k_CHECK_AGAIN_SAMPLES = 24;
+    constexpr double k_CHECK_MIN_SAMPLES = 90.0; // of knowing how they're worn, 45 seconds
+    constexpr double k_CHECK_MIN_HEIGHT = 0.93; // of standing upright
+    constexpr double k_CHECK_MIN_HEIGHT_STRAIGHT_LEGS = 0.88; // the floor can be what's off
+    constexpr double k_CHECK_MAX_LOOK = 20.0 * k_DEG;
+    constexpr double k_CHECK_OFF_METERS = 0.09;
+    constexpr double k_CHECK_MAX_DISAGREEMENT_METERS = 0.075;
+    constexpr double k_CHECK_MAX_CHANGE_METERS = 0.06;
+    constexpr double k_CHECK_MAX_HEIGHT_MISS_METERS = 0.20;
+    constexpr double k_CHECK_TOO_LOW_METERS = 0.03;
+    constexpr double k_CHECK_TOO_HIGH_METERS = 0.05; // slouching looks like that too, so it takes more
+    constexpr double k_CHECK_MAX_HEIGHT_CHANGE_METERS = 0.03; // between the legs and the waist, and during the check
+    constexpr double k_CHECK_MAX_OFF_HEIGHT_METERS = 0.40;
+    constexpr double k_CHECK_ROOM_MARGIN_METERS = 0.015;
     constexpr double k_BEFORE_LOSS_KEEP_SEC = 1800.0;
+    constexpr double k_BELOW_KNEE = 0.25; // of the height of the head
+    constexpr double k_BELOW_HIP = 0.45;
+
+    // a T-pose when something looks off
+    constexpr double k_MANUAL_WINDOW_SEC = 300.0;
+    constexpr double k_MANUAL_HOLD_SEC = 2.5;
+    constexpr double k_MANUAL_SLIP_SEC = 0.5;
+    constexpr double k_MANUAL_OFF_METERS = 0.075; // below this it's as likely to be the pose
+    constexpr double k_MANUAL_MAX_DISAGREEMENT_METERS = 0.10;
+    constexpr double k_MANUAL_MAX_HEIGHT_DISAGREEMENT_METERS = 0.05;
+    constexpr double k_MANUAL_ROOM_MOVED_METERS = 0.02; // the floor or the room was set again. less than this is the headset by itself
+    constexpr double k_MANUAL_ROOM_MOVED_TURN = 1.0 * k_DEG;
+
+    // and what's kept of it for the next run
+    constexpr double k_WORN_MIN_SAMPLES = 900.0; // 3 minutes
+    constexpr double k_WORN_INTERVAL_SEC = 900.0;
+    constexpr double k_WORN_WAIT_SEC = 600.0; // for the check to finish
+    constexpr double k_WORN_MAX_CHANGE_METERS = 0.04;
+    constexpr double k_WORN_MAX_SHAPE_CHANGE_METERS = 0.06; // in height, one tracker against another. worn ones stayed within 4.5 cm
+    constexpr double k_WORN_SAME_HEIGHT = 0.10; // of standing upright. otherwise it's someone else, or they're sitting
+    constexpr double k_WORN_MAX_SPREAD_METERS = 0.13; // compared with the head. one lying around changes a lot more
+    constexpr double k_WORN_MAX_SPREAD_LEGS_METERS = 0.25;
+    constexpr double k_WORN_MAX_OFF_METERS = 0.80;
+
+    // undoing a jump. nobody moves their head this far this fast
+    constexpr double k_JUMP_METERS = 0.25;
+    constexpr double k_JUMP_METERS_PER_SEC = 3.0;
+    constexpr double k_JUMP_TOGETHER_SEC = 2.0; // the headset and the room. SteamVR took 0.7 s once, and updates can be 0.5 s apart
+    constexpr double k_JUMP_MAX_TILT = 2.0 * k_DEG; // both have a level floor
 
     // how far off the trackers have to be before a T-pose moves them. below this it's as likely to be the pose
     constexpr double k_OFF_METERS = 0.18;
@@ -74,11 +123,23 @@ namespace {
     constexpr double k_REFINE_TURN_PER_SEC = 0.5 * k_DEG;
     constexpr double k_REFINE_MIN_STEP_METERS = 0.002;
     constexpr double k_REFINE_MIN_STEP_TURN = 0.2 * k_DEG;
+    constexpr double k_NOT_TURNED = 10.0 * k_DEG;
     constexpr double k_CHECK_SEC = 60.0; // of normal movement showing the trackers are fine
 
     constexpr double k_POSITION_NOISE_METERS = 0.08;
     constexpr double k_FACING_NOISE = 3.0 * k_DEG;
     constexpr double k_SAMPLES_PER_INDEPENDENT_SAMPLE = 30.0;
+
+    // the turn from a few steps
+    constexpr double k_WALK_LISTEN_SEC = 600.0; // after a start or a sleep
+    constexpr double k_WALK_SEC = 8.0;
+    constexpr double k_WALK_MAX_GAP_SEC = 1.2;
+    constexpr double k_WALK_MIN_METERS = 0.30; // how far from the middle of the path, on average. about two steps out and back
+    constexpr double k_WALK_AGREE = 0.99; // how well the two paths have to fit. waving a tracker about doesn't get close
+    constexpr double k_WALK_NEARBY_METERS = 0.60;
+    constexpr double k_WALK_MAX_STRETCH = 1.18; // one path can't be longer than the other
+    constexpr double k_WALK_OFF_TURN = 12.0 * k_DEG; // a good calibration read up to 6 in the recordings, 8 with elbow trackers
+    constexpr double k_WALK_TRACKERS_AGREE = 10.0 * k_DEG;
 
     double wrap(double a)
     {
@@ -110,6 +171,13 @@ namespace {
         return yawOf(right);
     }
 
+    // How high the top of the neck is. The headset sits in front of it, so it goes up and down when only the head tilts.
+    // Measured with two people on two kinds of headsets, and they came out the same
+    double neckHeight(const Pose& head)
+    {
+        return (head.pos + head.rot * Eigen::Vector3d(0.0, -k_NECK_DOWN_METERS, k_NECK_BACK_METERS)).y();
+    }
+
     // the part of a rotation that is about the vertical
     std::optional<double> twist(const Eigen::Quaterniond& q)
     {
@@ -124,6 +192,78 @@ bool hasSize(const std::vector<Eigen::Vector3d>& room)
     return std::any_of(room.begin(), room.end(), [&](const auto& corner) { return horizontal(corner - room.front()) > k_ROOM_MIN_SIZE_METERS; });
 }
 
+static bool isCircle(const std::vector<Eigen::Vector3d>& room)
+{
+    Eigen::Vector3d center = Eigen::Vector3d::Zero();
+    for (const auto& corner : room)
+        center += corner / (double)room.size();
+    const double radius = horizontal(room.front() - center);
+    return std::all_of(room.begin(), room.end(), [&](const auto& corner) { return std::abs(horizontal(corner - center) - radius) < k_ROOM_MAX_MISFIT_METERS; });
+}
+
+void Realigner::TrackerModel::learnTall(const double below, const double forget)
+{
+    // how often it was how far below, in steps of half a centimeter. an average of the steps wouldn't do, as the first
+    // minutes after calibrating have to be right already
+    const int size = (int)tallCounts.size();
+    int bin = (int)std::floor((below - tallLowest) / k_TALL_BIN_METERS);
+    // Much further below than everything it has seen: worn somewhere else now, if it stays there. One moment like that
+    // is a tracker that lost its place, and it comes back. Starting over at once would be wrong for good, as all that
+    // follows would fall off the low end and count as slouching. So it takes a few seconds, and what it had is kept:
+    // a tracker that was lost for longer finds it back the same way. Sitting or lying down is far off the low end too,
+    // that never starts anything over
+    const bool further = tallSamples > 0.0 && bin >= 2 * size;
+    const int binBefore = tallBefore ? (int)std::floor((below - tallBefore->lowest) / k_TALL_BIN_METERS) : -1;
+    const bool back = tallSamples > 0.0 && bin < -size && binBefore >= 0 && binBefore < size;
+    if ((further || back) && ++tallFar < k_TALL_FAR_SAMPLES)
+        return;
+    tallFar = 0;
+    if (back) {
+        tall = tallBefore->tall;
+        tallSamples = tallBefore->samples;
+        tallLowest = tallBefore->lowest;
+        tallCounts = tallBefore->counts;
+        tallBefore.reset();
+        bin = binBefore;
+    } else if (tallSamples == 0.0 || further) {
+        if (further)
+            tallBefore = TallCount { tall, tallSamples, tallLowest, tallCounts };
+        tallCounts.fill(0.f);
+        tallSamples = 0.0;
+        tallLowest = below - k_TALL_FIRST_BIN * k_TALL_BIN_METERS;
+        bin = k_TALL_FIRST_BIN;
+    }
+    if (bin >= size) {
+        // make room at the top. what falls off the low end stays counted there
+        const int up = bin - size + 1;
+        float fallen = 0.f;
+        for (int i = 0; i < size; i++) {
+            if (i < up)
+                fallen += tallCounts[i];
+            tallCounts[i] = i + up < size ? tallCounts[i + up] : 0.f;
+        }
+        tallCounts[0] += fallen;
+        tallLowest += up * k_TALL_BIN_METERS;
+        bin = (int)std::floor((below - tallLowest) / k_TALL_BIN_METERS);
+    }
+    bin = std::clamp(bin, 0, size - 1);
+    tallSamples += 1.0;
+    const auto keep = (float)(1.0 - forget);
+    double total = 0.0;
+    for (float& count : tallCounts)
+        total += count *= keep;
+    tallCounts[bin] += 1.f;
+    total += 1.0;
+    double left = k_TALL * total;
+    for (int i = 0; i < size; i++) {
+        if (left <= tallCounts[i] || i == size - 1) {
+            tall = tallLowest + (i + std::clamp(left / std::max((double)tallCounts[i], 1e-9), 0.0, 1.0)) * k_TALL_BIN_METERS;
+            break;
+        }
+        left -= tallCounts[i];
+    }
+}
+
 void Realigner::reset()
 {
     const Options kept = options;
@@ -131,19 +271,43 @@ void Realigner::reset()
     options = kept;
 }
 
+void Realigner::forgetExceptWorn()
+{
+    Worn worn = std::move(m_worn);
+    const bool unchecked = m_wornUnchecked;
+    const bool walkArmed = m_walkArmed;
+    const double walkUntil = m_walkUntil;
+    reset();
+    m_worn = std::move(worn);
+    m_wornUnchecked = unchecked;
+    m_walkArmed = walkArmed;
+    m_walkUntil = walkUntil;
+}
+
+void Realigner::startWorn(Worn worn)
+{
+    m_worn = std::move(worn);
+    if (!m_worn.fromNeck) {
+        for (auto& [serial, offset] : m_worn.trackers)
+            offset.y() += k_NECK_DOWN_METERS; // close enough to tell who's wearing what, not to compare heights
+    }
+    m_wornUnchecked = !m_worn.trackers.empty();
+}
+
 void Realigner::giveUp()
 {
-    reset();
+    forgetExceptWorn();
     m_gaveUp = true;
     m_event = Event::CannotTell;
 }
 
-void Realigner::startFrom(std::vector<Eigen::Vector3d> room)
+void Realigner::startFrom(std::vector<Eigen::Vector3d> room, const uint64_t roomMap)
 {
     reset();
     if (room.size() < 3 || !hasSize(room))
         return;
     m_room = std::move(room);
+    m_roomMap = roomMap;
     m_startingUp = true;
     m_state = State::Asleep;
 }
@@ -156,8 +320,11 @@ void Realigner::onSleep()
         m_olderModels.clear();
     }
     m_state = State::Asleep;
-    m_watching = false;
+    m_misses.clear();
+    m_firstLook.reset();
     m_listenAfterWake = true;
+    m_walkArmed = true;
+    m_steps.clear();
     m_gaveUp = false;
     m_headBackSince = NAN;
     m_recent.clear();
@@ -168,16 +335,16 @@ void Realigner::onSleep()
     m_roomUnknownSince = NAN;
 }
 
-bool Realigner::hasLearnedEnough() const
+bool Realigner::learnedEnough(const Model& model, const double samples)
 {
-    return std::any_of(m_model.begin(), m_model.end(), [](const auto& m) { return m.second.samples >= k_LEARN_MIN_SAMPLES; });
+    return std::any_of(model.begin(), model.end(), [&](const auto& m) { return m.second.samples >= samples; });
 }
 
 double Realigner::wantedUpdateInterval() const
 {
     switch (m_state) {
     case State::Learning:
-        return m_watching ? 0.1 : 0.5;
+        return m_recent.empty() ? 0.5 : 0.1; // arms out
     case State::WaitingForPose:
         return 0.1;
     case State::Refining:
@@ -185,6 +352,24 @@ double Realigner::wantedUpdateInterval() const
     default:
         return 0.5;
     }
+}
+
+bool Realigner::satBefore(const std::map<std::string, Eigen::Vector3d>& before, const std::map<std::string, Eigen::Vector3d>& now)
+{
+    // only the lowest ones tell. from the head, the chest is where it is while standing
+    int lower = 0;
+    double lowest = 0.0;
+    for (const auto& [serial, offset] : now)
+        lowest = std::min(lowest, offset.y());
+    for (const auto& [serial, offset] : now) {
+        if (offset.y() > k_SITTING * lowest)
+            continue;
+        const auto it = before.find(serial);
+        if (it == before.end() || offset.y() > it->second.y() / k_SITTING)
+            return false;
+        lower++;
+    }
+    return lower >= 2;
 }
 
 void Realigner::learn(const Snapshot& now)
@@ -203,10 +388,33 @@ void Realigner::learn(const Snapshot& now)
     if (!yaw || height < 0.9 * m_uprightHeight)
         return;
 
+    // someone who sat at first and then stands is worn differently, so start over once that lasts
+    std::map<std::string, Eigen::Vector3d> before, current;
+    for (const auto& [serial, m] : m_model)
+        before[serial] = m.offset;
+    for (const auto& [serial, pose] : now.trackers)
+        current[serial] = pose.pos - now.head->pos;
+    if (satBefore(before, current) && ++m_standingSamples >= k_LEARN_STANDING_SAMPLES) {
+        m_model.clear();
+        m_olderModels.clear();
+        m_standingSamples = 0;
+    }
+
     const Eigen::Quaterniond toHead = turned(-*yaw);
+    const bool looksAhead = std::abs((now.head->rot * Eigen::Vector3d::UnitZ()).y()) < std::sin(k_CHECK_MAX_LOOK);
     const double step = std::isnan(elapsed) ? k_LEARN_INTERVAL_SEC : std::min(elapsed, 1.0);
     for (const auto& [serial, pose] : now.trackers) {
         TrackerModel& m = m_model[serial];
+        if (looksAhead) {
+            // people slouch a lot, but never stand taller than they are
+            const double below = neckHeight(*now.head) - pose.pos.y();
+            m.learnTall(below, step / k_LEARN_MEMORY_SEC);
+            // the head's height above the floor says who's standing there, but only while the legs are straight
+            if (below > m.tall - k_STRAIGHT_METERS) {
+                m.standingSamples += 1.0;
+                m.standing += std::max(1.0 / m.standingSamples, step / k_LEARN_MEMORY_SEC) * (height - m.standing);
+            }
+        }
         Eigen::Vector3d d = toHead * (pose.pos - now.head->pos) - m.offset;
         const double limit = 2.5 * std::sqrt(std::max(m.varHorizontal, 0.04 * 0.04));
         if (m.samples >= k_LEARN_MIN_SAMPLES && d.norm() > limit)
@@ -249,6 +457,20 @@ bool Realigner::isTPose(const Snapshot& s, const bool handsAreOff) const
         && (handsAreOff
             || (horizontal(0.5 * (*s.leftHand + *s.rightHand) - s.head->pos) < k_POSE_MAX_OFF_CENTER * height
                 && std::abs(wrap(yawOf(across) - *yaw)) < k_POSE_MAX_HEAD_TURN));
+}
+
+std::optional<Snapshot> Realigner::poseFrom(const Snapshot& now, bool& handsAreOff) const
+{
+    // the headset's own controllers say more, but they can be lying around while others are held
+    Snapshot pose = now;
+    handsAreOff = !isTPose(now, false);
+    if (handsAreOff) {
+        pose.leftHand = now.leftHandWithTrackers;
+        pose.rightHand = now.rightHandWithTrackers;
+        if (!isTPose(pose, true))
+            return std::nullopt;
+    }
+    return pose;
 }
 
 bool Realigner::isHeldStill(const double seconds) const
@@ -421,9 +643,13 @@ std::optional<Correction> Realigner::solveTPose() const
     return result;
 }
 
-std::optional<Correction> Realigner::compareRooms(const std::vector<Eigen::Vector3d>& now) const
+std::optional<Correction> Realigner::compareRooms(const Snapshot& snapshot) const
 {
+    const auto& now = snapshot.room;
     if (m_room.size() < 3 || now.size() != m_room.size())
+        return std::nullopt;
+    // a circle the headset drew by itself has the same shape in every room
+    if (m_roomMap && snapshot.roomMap && m_roomMap != snapshot.roomMap && isCircle(m_room))
         return std::nullopt;
     Eigen::Vector3d from = Eigen::Vector3d::Zero(), to = Eigen::Vector3d::Zero();
     for (size_t i = 0; i < now.size(); i++) {
@@ -495,7 +721,7 @@ std::optional<Correction> Realigner::updateRoom(const Snapshot& now)
 {
     if (m_roomDisagrees >= k_ROOM_DISAGREE_SAMPLES)
         return std::nullopt; // the boundary is wrong about this one, leave it to the T-pose
-    const auto c = compareRooms(now.room);
+    const auto c = compareRooms(now);
     if (!c) {
         m_roomMove.reset();
         return std::nullopt;
@@ -522,7 +748,9 @@ std::optional<Correction> Realigner::updateRoom(const Snapshot& now)
     const bool same = (c->apply(center) - center).norm() < k_ROOM_SAME_METERS && std::abs(wrap(c->turn)) < k_ROOM_SAME_TURN;
     m_state = State::Learning;
     m_event = same ? Event::NotNeeded : Event::RoomRealigned;
+    m_followedRoom |= !same;
     m_room = now.room;
+    m_roomMap = now.roomMap;
     m_startingUp = false;
     m_floorMoved = 0.0;
     m_recent.clear();
@@ -589,130 +817,647 @@ std::optional<Correction> Realigner::refine(const Snapshot& now)
     return around(m_turn, m_move).after(current.inverse());
 }
 
-std::optional<Snapshot> Realigner::poseFrom(const Snapshot& now, bool& handsAreOff) const
+int Realigner::levelOf(const Eigen::Vector3d& offset, const double headHeight)
 {
-    Snapshot pose = now;
-    handsAreOff = !isTPose(now, false);
-    if (handsAreOff) {
-        pose.leftHand = now.leftHandWithTrackers;
-        pose.rightHand = now.rightHandWithTrackers;
-        if (!isTPose(pose, true))
-            return std::nullopt;
-    }
-    return pose;
+    const double height = 1.0 + offset.y() / headHeight;
+    return height < k_BELOW_KNEE ? 0 : height < k_BELOW_HIP ? 1 : 2;
 }
 
-std::optional<Correction> Realigner::anyTimePose(const Snapshot& now)
+Realigner::Heights Realigner::byHeight(const std::map<std::string, Eigen::Vector3d>& offsets, const std::map<std::string, Eigen::Vector3d>& values, const double headHeight)
 {
-    const int seen = (int)now.trackers.size();
-    if (seen == 0 && m_trackersSeen > 0) {
-        m_trackersGoneSince = now.time;
-        if (!m_olderModels.empty() && hasLearnedEnough())
-            m_modelBeforeLoss = { now.time, m_olderModels.front().second };
-    }
-    if (seen > 0 && m_trackersSeen == 0 && now.time - m_trackersGoneSince >= k_ANYTIME_GONE_SEC)
-        m_listenUntil = now.time + k_ANYTIME_WINDOW_SEC;
-    if (m_listenAfterWake && now.head) {
-        m_listenAfterWake = false;
-        m_listenUntil = now.time + k_ANYTIME_WINDOW_SEC;
-    }
-    m_trackersSeen = seen;
-    if (m_modelBeforeLoss && now.time - m_modelBeforeLoss->first > k_BEFORE_LOSS_KEEP_SEC)
-        m_modelBeforeLoss.reset();
-    if (!(now.time < m_listenUntil)) {
-        m_watching = false;
-        return std::nullopt;
-    }
-    if (!now.head || now.trackers.empty() || !hasLearnedEnough()) {
-        m_watching = false;
-        return std::nullopt;
-    }
-    bool handsAreOff = false;
-    if (!m_watching) {
-        if (now.time - m_lastGlance < k_ANYTIME_GLANCE_SEC)
-            return std::nullopt;
-        m_lastGlance = now.time;
-        const bool armsOut = poseFrom(now, handsAreOff).has_value();
-        if (m_armsDownNeeded) {
-            m_armsDownNeeded = armsOut;
-            return std::nullopt;
-        }
-        if (!armsOut)
-            return std::nullopt;
-        m_watching = true;
-        m_recent.clear();
-    }
-    const auto pose = poseFrom(now, handsAreOff);
-    if (!pose || (!m_recent.empty() && handsAreOff != m_recentHandsAreOff)) {
-        if (!pose && !m_recent.empty() && now.time - m_recent.back().time < k_ANYTIME_SLIP_SEC)
-            return std::nullopt;
-        m_watching = false;
-        m_recent.clear();
-        return std::nullopt;
-    }
-    m_recentHandsAreOff = handsAreOff;
-    m_recent.push_back(*pose);
-    while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_ANYTIME_HOLD_SEC)
-        m_recent.pop_front();
-    if (!isHeldStill(k_ANYTIME_HOLD_SEC))
-        return std::nullopt;
-    m_watching = false;
-    m_armsDownNeeded = true;
-    m_lastGlance = now.time;
-    const Model& model = m_modelBeforeLoss ? m_modelBeforeLoss->second : m_model;
-    const auto shift = anyTimeShift(model);
-    m_recent.clear();
-    if (!shift)
-        return std::nullopt;
-    m_keepRoom = false;
-    m_listenUntil = NAN;
-    if (horizontal(*shift) < k_ANYTIME_OFF_METERS) {
-        m_event = Event::PoseNotNeeded;
-        return std::nullopt;
-    }
-    if (m_modelBeforeLoss) {
-        m_model = m_modelBeforeLoss->second;
-        m_modelBeforeLoss.reset();
-    }
-    m_olderModels.clear();
-    m_event = Event::PoseRealigned;
-    return Correction { 0.0, *shift };
-}
-
-std::optional<Eigen::Vector3d> Realigner::anyTimeShift(const Model& model) const
-{
-    std::map<std::string, std::pair<Eigen::Vector3d, int>> off;
-    for (const Snapshot& s : m_recent) {
-        const double head = *headYaw(*s.head);
-        const double body = m_recentHandsAreOff ? head : head + 0.75 * wrap(yawOf(*s.rightHand - *s.leftHand) - head);
-        for (const auto& [serial, pose] : s.trackers) {
-            const auto it = model.find(serial);
-            if (it == model.end() || it->second.samples < k_LEARN_MIN_SAMPLES)
-                continue;
-            auto& [sum, n] = off[serial];
-            if (n == 0)
-                sum.setZero();
-            sum += s.head->pos + turned(body) * it->second.offset - pose.pos;
+    std::map<int, int> known;
+    std::map<int, std::pair<Eigen::Vector3d, int>> sums;
+    for (const auto& [serial, offset] : offsets) {
+        const int level = levelOf(offset, headHeight);
+        known[level]++;
+        if (const auto it = values.find(serial); it != values.end()) {
+            auto& [sum, n] = sums.try_emplace(level, Eigen::Vector3d::Zero(), 0).first->second;
+            sum += it->second;
             n++;
         }
     }
-    if (off.size() < 2)
+    Heights result;
+    for (const auto& [level, sum] : sums) {
+        // one leg alone moves around too much
+        if (level == 2 || (sum.second == known[level] && sum.second >= 2))
+            result[level] = sum.first / sum.second;
+    }
+    return result;
+}
+
+std::map<std::string, Eigen::Vector3d> Realigner::alsoIn(const std::map<std::string, Eigen::Vector3d>& offsets, const std::map<std::string, Eigen::Vector3d>& others)
+{
+    std::map<std::string, Eigen::Vector3d> both;
+    for (const auto& [serial, offset] : offsets) {
+        if (others.contains(serial))
+            both.emplace(serial, offset);
+    }
+    return both;
+}
+
+std::map<std::string, Eigen::Vector3d> Realigner::learned(const Model& model, const double minSamples, const double headHeight)
+{
+    std::map<std::string, Eigen::Vector3d> offsets;
+    for (const auto& [serial, m] : model) {
+        const bool isWorn = std::sqrt(m.varHorizontal) < (1.0 + m.offset.y() / headHeight < k_BELOW_HIP ? k_WORN_MAX_SPREAD_LEGS_METERS : k_WORN_MAX_SPREAD_METERS);
+        if (m.samples >= minSamples && m.tallSamples >= 0.5 * minSamples && isWorn)
+            offsets[serial] = { m.offset.x(), -m.tall, m.offset.z() };
+    }
+    return offsets;
+}
+
+std::optional<double> Realigner::standingHeight(const Model& model, const std::map<std::string, Eigen::Vector3d>& offsets)
+{
+    // the feet, if they wear any there. the waist is as far below the head on a chair as it is standing
+    const auto lowest = std::min_element(offsets.begin(), offsets.end(), [](const auto& a, const auto& b) { return a.second.y() < b.second.y(); });
+    if (lowest == offsets.end())
         return std::nullopt;
-    Eigen::Vector3d shift = Eigen::Vector3d::Zero();
-    for (const auto& [serial, o] : off)
-        shift += o.first / o.second / (double)off.size();
-    shift.y() = 0.0;
-    for (const auto& [serial, o] : off)
-        if (horizontal(o.first / o.second - shift) > k_ANYTIME_MAX_DISAGREEMENT_METERS)
+    const auto it = model.find(lowest->first);
+    if (it == model.end() || it->second.standingSamples < k_CHECK_MIN_SAMPLES)
+        return std::nullopt;
+    return it->second.standing;
+}
+
+void Realigner::updateWorn(const Snapshot& now)
+{
+    if (!options.rememberWorn || m_modelBeforeLoss || (m_checkPending && now.time - m_checkSince < k_WORN_WAIT_SEC) || m_olderModels.empty() || now.time - m_lastWornTime < k_WORN_INTERVAL_SEC)
+        return; // or while they may be off
+    auto offsets = learned(m_olderModels.front().second, k_WORN_MIN_SAMPLES, m_uprightHeight);
+    if (satBefore(m_worn.trackers, offsets)) {
+        m_worn = {};
+        m_wornUnchecked = false;
+    }
+    if (m_wornUnchecked || offsets.size() < 2 || offsets.size() < m_worn.trackers.size())
+        return;
+    // the first one is what the height gets compared with from then on, so not while they may be off
+    if (m_checkPending && m_worn.trackers.empty())
+        return;
+    m_lastWornTime = now.time;
+    // somewhere else than before, with the same calibration: maybe nothing noticed them being off. Only the ones that
+    // were remembered already can tell: a chest tracker that was switched on later would change the average of the
+    // waist's height by itself
+    const auto known = alsoIn(offsets, m_worn.trackers);
+    const auto before = byHeight(known, m_worn.trackers, m_uprightHeight), after = byHeight(known, known, m_uprightHeight);
+    Eigen::Vector3d change = Eigen::Vector3d::Zero();
+    for (const auto& [level, offset] : before)
+        change += (offset - after.at(level)) / (double)before.size();
+    if (horizontal(change) >= k_WORN_MAX_CHANGE_METERS)
+        return;
+    // A body keeps its shape. After a sleep or a restart the trackers can all be higher or lower than they were, by the
+    // same amount. But if one changed its height compared with the others, that isn't how they're worn: they were
+    // taken off and lie on a desk while the headset is still on, or the legs were up on a couch for a while. Remembering
+    // that would leave the check after the next start with nothing it can use
+    if (m_worn.fromNeck && !known.empty()) {
+        const auto [least, most] = std::minmax_element(known.begin(), known.end(), [&](const auto& a, const auto& b) { return a.second.y() - m_worn.trackers.at(a.first).y() < b.second.y() - m_worn.trackers.at(b.first).y(); });
+        if ((most->second.y() - m_worn.trackers.at(most->first).y()) - (least->second.y() - m_worn.trackers.at(least->first).y()) > k_WORN_MAX_SHAPE_CHANGE_METERS)
+            return;
+    }
+    // The height stays what it was right after calibrating. Every sleep and restart can add a bit of an error to it, and
+    // following along would add them all up
+    if (options.checkHeight && m_worn.fromNeck) {
+        for (auto& [serial, offset] : offsets) {
+            const int level = levelOf(offset, m_uprightHeight);
+            if (const auto it = before.find(level); it != before.end())
+                offset.y() += (it->second - after.at(level)).y();
+        }
+    }
+    // not m_uprightHeight: that one follows them down when they sit for long, and up at once when the floor is set lower
+    const double headHeight = standingHeight(m_olderModels.front().second, offsets).value_or(m_uprightHeight);
+    m_worn = { headHeight, std::move(offsets), true };
+    m_wornChanged = true;
+}
+
+std::optional<Realigner::Look> Realigner::lookNow(const Snapshot& now, const double yaw, const bool armsOut) const
+{
+    const bool fromLastRun = m_wornUnchecked || (armsOut && m_poseUsesWorn);
+    const double upright = fromLastRun ? m_worn.headHeight : m_uprightHeight;
+    auto offsets = fromLastRun ? m_worn.trackers : learned(m_modelBeforeLoss ? m_modelBeforeLoss->second : m_model, m_modelBeforeLoss ? k_CHECK_MIN_SAMPLES : k_LEARN_MIN_SAMPLES, m_uprightHeight);
+    // the lowest one above the legs, that's the waist or the hip
+    const auto isBody = [&](const auto& o) { return 1.0 + o.second.y() / upright >= k_BELOW_HIP; };
+    auto waist = offsets.end();
+    for (auto it = offsets.begin(); it != offsets.end(); ++it)
+        if (isBody(*it) && now.trackers.contains(it->first) && (waist == offsets.end() || it->second.y() < waist->second.y()))
+            waist = it;
+    if (waist == offsets.end())
+        return std::nullopt;
+    const Eigen::Quaterniond torso = now.trackers.at(waist->first).rot;
+    if (armsOut) // that moves the elbows
+        std::erase_if(offsets, [&, serial = waist->first](const auto& o) { return isBody(o) && o.first != serial; });
+    std::map<std::string, Eigen::Vector3d> perTracker;
+    for (const auto& [serial, pose] : now.trackers) {
+        if (const auto it = offsets.find(serial); it != offsets.end())
+            perTracker[serial] = Eigen::Vector3d(now.head->pos.x(), neckHeight(*now.head), now.head->pos.z()) + turned(yaw) * it->second - pose.pos;
+    }
+    // the legs and the body have to agree. one alone can also be off because of how they stand, or by being worn differently
+    Heights misses = byHeight(offsets, perTracker, upright);
+    if (misses.size() < 2)
+        return std::nullopt;
+    if (options.checkHeight && !fromLastRun && m_worn.fromNeck) {
+        const auto known = alsoIn(offsets, m_worn.trackers); // like with like, see updateWorn
+        const auto calibrated = byHeight(known, m_worn.trackers, upright), recent = byHeight(known, known, upright);
+        for (auto& [level, miss] : misses)
+            if (const auto it = calibrated.find(level); it != calibrated.end())
+                miss.y() += (it->second - recent.at(level)).y();
+    }
+    return Look { std::move(misses), torso };
+}
+
+std::optional<Correction> Realigner::manualPose(const Snapshot& now)
+{
+    if (!(now.time < m_poseUntil) || !now.head || now.trackers.empty()) {
+        m_recent.clear();
+        return std::nullopt;
+    }
+    bool handsAreOff = false;
+    auto pose = poseFrom(now, handsAreOff);
+    if (m_armsDownNeeded) {
+        m_armsDownNeeded = pose.has_value();
+        return std::nullopt;
+    }
+    // looking far up or down, the head isn't over the body
+    const double upright = m_wornUnchecked || m_poseUsesWorn ? m_worn.headHeight : m_uprightHeight;
+    if (pose && std::abs(now.head->pos.y() - now.floor - upright) > k_WORN_SAME_HEIGHT * upright)
+        pose.reset(); // sitting
+    if (pose && std::abs((now.head->rot * Eigen::Vector3d::UnitZ()).y()) > std::sin(k_CHECK_MAX_LOOK))
+        pose.reset();
+    if (!pose && !m_recent.empty() && now.time - m_recent.back().time < k_MANUAL_SLIP_SEC)
+        return std::nullopt;
+    if (!pose || handsAreOff != m_recentHandsAreOff)
+        m_recent.clear();
+    m_recentHandsAreOff = handsAreOff;
+    if (!pose)
+        return std::nullopt;
+    m_recent.push_back(*pose);
+    while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_MANUAL_HOLD_SEC)
+        m_recent.pop_front();
+    if (!isHeldStill(k_MANUAL_HOLD_SEC))
+        return std::nullopt;
+
+    Heights sum;
+    for (const Snapshot& s : m_recent) {
+        const double head = *headYaw(*s.head);
+        const double body = handsAreOff ? head : head + 0.75 * wrap(yawOf(*s.rightHand - *s.leftHand) - head); // the arms are better at it
+        const auto look = lookNow(s, body, true);
+        if (!look || (!sum.empty() && sum.size() != look->misses.size()))
             return std::nullopt;
+        for (const auto& [level, miss] : look->misses)
+            sum.try_emplace(level, Eigen::Vector3d::Zero()).first->second += miss / (double)m_recent.size();
+    }
+#ifdef POSE_DEBUG
+    printf("MISS %.0f waist %.1f h %.1f since %.0f\n", now.time, 100 * horizontal(sum.rbegin()->second), 100 * sum.rbegin()->second.y(), now.time - DBG_SINCE);
+#endif
+    m_recent.clear();
+    m_armsDownNeeded = true;
+    // the waist says it best, the feet can be anywhere. but they have to be about right, or it isn't someone standing with these on
+    Eigen::Vector3d shift = sum.rbegin()->second;
+    for (const auto& [level, miss] : sum) {
+        if (horizontal(miss - shift) > k_MANUAL_MAX_DISAGREEMENT_METERS || std::abs((miss - shift).y()) > k_MANUAL_MAX_HEIGHT_DISAGREEMENT_METERS)
+            return std::nullopt;
+    }
+    if (shift.norm() > k_WORN_MAX_OFF_METERS)
+        return std::nullopt;
+    if (horizontal(shift) < k_MANUAL_OFF_METERS)
+        shift.x() = shift.z() = 0.0;
+    if (std::abs(shift.y()) < k_MANUAL_OFF_METERS)
+        shift.y() = 0.0;
+    if (shift.isZero()) {
+        m_event = Event::PoseNotNeeded;
+        return std::nullopt;
+    }
+    m_event = Event::PoseRealigned;
+    checkDone(true);
+    return Correction { 0.0, shift };
+}
+
+void Realigner::watchForBreaks(const Snapshot& now)
+{
+    const int seen = (int)now.trackers.size();
+    const bool gone = seen == 0 && m_trackersSeen > 0;
+    if (gone)
+        m_trackersGoneSince = now.time;
+    const bool cameBack = seen > 0 && m_trackersSeen == 0 && now.time - m_trackersGoneSince >= k_CHECK_GONE_SEC;
+    m_trackersSeen = seen;
+    const bool mayBeOff = cameBack || (m_listenAfterWake && now.head);
+    if (mayBeOff) {
+        m_listenAfterWake = false;
+        m_checkPending = true;
+        m_checkSince = now.time;
+        m_poseUntil = now.time + k_MANUAL_WINDOW_SEC;
+        m_misses.clear();
+        m_firstLook.reset();
+    } else if (m_wornUnchecked && std::isnan(m_poseUntil) && seen > 0 && now.head && now.head->pos.y() - now.floor > 0.9 * m_worn.headHeight) {
+        m_poseUntil = now.time + k_MANUAL_WINDOW_SEC; // started up, and they're standing
+    }
+    if (gone || mayBeOff) {
+        // without a check since the last time, what it learned in between may already be off. so keep the older one
+        const bool keep = m_modelBeforeLoss && now.time - m_modelBeforeLoss->first <= k_BEFORE_LOSS_KEEP_SEC;
+        if (!keep && learnedEnough(m_model, k_CHECK_MIN_SAMPLES)) {
+            const bool older = !m_olderModels.empty() && learnedEnough(m_olderModels.front().second, k_CHECK_MIN_SAMPLES);
+            m_modelBeforeLoss = { now.time, older ? m_olderModels.front().second : m_model };
+        }
+        if (!m_wornUnchecked)
+            m_poseUsesWorn = false;
+    }
+    if (m_modelBeforeLoss && (now.time - std::fmax(m_modelBeforeLoss->first, m_trackersGoneSince) > k_BEFORE_LOSS_KEEP_SEC || (seen > 0 && !m_checkPending && !(now.time < m_poseUntil))))
+        m_modelBeforeLoss.reset();
+}
+
+bool Realigner::isOff(const Eigen::Vector3d& shift)
+{
+    return horizontal(shift) >= k_CHECK_OFF_METERS || shift.y() >= k_CHECK_TOO_LOW_METERS || shift.y() <= -k_CHECK_TOO_HIGH_METERS;
+}
+
+std::optional<Correction> Realigner::checkAfterWalkOut(const Snapshot& now)
+{
+    // no time limit, they could sit or lie down first, or not wear the trackers yet
+    if (!m_checkPending && !m_wornUnchecked)
+        return std::nullopt;
+    if (!now.head || now.trackers.empty() || (!m_wornUnchecked && !m_modelBeforeLoss && !hasLearnedEnough()) || now.time - m_lastMissTime < 0.9 * k_CHECK_SAMPLE_SEC)
+        return std::nullopt;
+
+    // only while standing and looking ahead. looking far up or down, the head isn't over the body
+    const auto yaw = headYaw(*now.head);
+    const double height = now.head->pos.y() - now.floor;
+    const double upright = m_wornUnchecked ? m_worn.headHeight : m_uprightHeight;
+    // After a restart the floor can be somewhere else, or set lower for sitting in bed. What's remembered from the neck
+    // tells by itself that they stand straight: the waist and the feet are both as far below the head as they were
+    const bool byBody = m_wornUnchecked && m_worn.fromNeck;
+    const bool rightHeight = height >= k_CHECK_MIN_HEIGHT * upright && (!m_wornUnchecked || height <= (1.0 + k_WORN_SAME_HEIGHT) * upright);
+    if (!yaw || (!byBody && !rightHeight && (m_wornUnchecked || height < k_CHECK_MIN_HEIGHT_STRAIGHT_LEGS * upright)) || std::abs((now.head->rot * Eigen::Vector3d::UnitZ()).y()) > std::sin(k_CHECK_MAX_LOOK))
+        return std::nullopt;
+    auto look = lookNow(now, *yaw, false);
+    if (!look)
+        return std::nullopt;
+    auto& misses = look->misses;
+    const auto [lowest, highest] = std::minmax_element(misses.begin(), misses.end(), [](const auto& a, const auto& b) { return a.second.y() < b.second.y(); });
+    if (!rightHeight && highest->second.y() - lowest->second.y() > k_CHECK_MAX_HEIGHT_CHANGE_METERS)
+        return std::nullopt;
+    if (!m_misses.empty() && !std::equal(misses.begin(), misses.end(), m_misses.front().begin(), m_misses.front().end(), [](const auto& a, const auto& b) { return a.first == b.first; }))
+        m_misses.clear();
+    if (m_misses.empty() && !m_firstLook)
+        m_looked = {};
+    if (m_looked.samples == 0)
+        m_looked.torso = look->torso;
+    const auto torsoTurn = twist(look->torso * m_looked.torso.conjugate());
+    if (!torsoTurn)
+        return std::nullopt; // bent over
+    for (const auto& [level, miss] : misses) {
+        m_looked.inRoom += miss / (double)misses.size();
+        m_looked.fromBody += turned(-*torsoTurn) * miss / (double)misses.size();
+    }
+    m_looked.samples++;
+    m_lastMissTime = now.time;
+    m_misses.push_back(std::move(misses));
+    if (m_misses.size() < (m_firstLook ? k_CHECK_AGAIN_SAMPLES : k_CHECK_SAMPLES))
+        return std::nullopt;
+
+    bool heightKnown = false;
+    auto shift = agreedShift(heightKnown);
+    m_misses.clear();
+    if (!shift)
+        return std::nullopt; // can't tell from this, so look again
+    // Hunching over for half a minute looks like trackers that are too high, at the waist and the feet alike. So that
+    // only counts when something says they moved: the boundary came back somewhere else, the headset woke up with its
+    // floor at another height, SteamVR was restarted, or they're off sideways too
+    const bool floorMoved = std::abs(m_floorMoved) >= k_OFF_VERTICAL_METERS;
+    if (shift->y() < 0.0 && !m_followedRoom && !floorMoved && !m_wornUnchecked && horizontal(*shift) < k_CHECK_OFF_METERS)
+        shift->y() = 0.0;
+    // before moving anything, look a second time. it could have been the way they stood
+    if (isOff(*shift) || m_firstLook) {
+        if (!m_firstLook || horizontal(*m_firstLook - *shift) > k_CHECK_MAX_CHANGE_METERS || std::abs((*m_firstLook - *shift).y()) > k_CHECK_MAX_HEIGHT_CHANGE_METERS) {
+            if (std::exchange(m_firstLook, shift))
+                m_looked = {}; // starts over
+            return std::nullopt;
+        }
+        shift = 0.5 * (*m_firstLook + *shift);
+        // Trackers that are off stay off to the same side of the room when the person turns. Someone who's leaning or
+        // sitting on something high stays off to the same side of themselves. Until they turned, it looks the same. That
+        // goes by the waist, as the head turns on its own
+        const double inRoom = horizontal(m_looked.inRoom) / m_looked.samples, fromBody = horizontal(m_looked.fromBody) / m_looked.samples;
+        if (horizontal(*shift) >= k_CHECK_OFF_METERS && inRoom * inRoom - fromBody * fromBody < k_CHECK_ROOM_MARGIN_METERS * k_CHECK_ROOM_MARGIN_METERS)
+            return std::nullopt;
+    }
+    const bool off = isOff(*shift);
+    if (horizontal(*shift) < k_CHECK_OFF_METERS)
+        shift->x() = shift->z() = 0.0;
+    if (shift->y() < k_CHECK_TOO_LOW_METERS && shift->y() > -k_CHECK_TOO_HIGH_METERS)
+        shift->y() = 0.0;
+    const double poseUntil = m_poseUntil;
+    checkDone(off);
+    if (off && shift->x() == 0.0 && shift->z() == 0.0)
+        m_poseUntil = poseUntil; // sideways it found them fine, and that doesn't end the T-pose either
+    m_event = off ? Event::WalkOutRealigned : Event::WalkOutFine;
+    m_heightChecked = heightKnown;
+    if (!off)
+        return std::nullopt;
+    return Correction { 0.0, *shift };
+}
+
+void Realigner::checkDone(const bool moved)
+{
+    m_misses.clear();
+    m_firstLook.reset();
+    m_checkPending = false;
+    m_followedRoom = false;
+    m_keepRoom = false;
+    const bool atStartup = std::exchange(m_wornUnchecked, false);
+    if (moved) {
+        if (atStartup || m_poseUsesWorn)
+            m_model.clear(); // all of it was learned while they were off
+        else if (m_modelBeforeLoss)
+            m_model = m_modelBeforeLoss->second;
+        m_olderModels.clear();
+        m_modelBeforeLoss.reset();
+        m_poseUntil = NAN;
+        m_poseUsesWorn = false;
+    } else if (atStartup) {
+        m_poseUsesWorn = true;
+    }
+}
+
+std::optional<Eigen::Vector3d> Realigner::agreedShift(bool& heightKnown) const
+{
+    heightKnown = false;
+    // the whole look, and each third of it: a person who's leaning or dancing doesn't stay off by the same amount
+    std::array<Eigen::Vector3d, 3> parts;
+    parts.fill(Eigen::Vector3d::Zero());
+    Heights perHeight; // the average
+    for (size_t i = 0; i < m_misses.size(); i++) {
+        const size_t part = i * parts.size() / m_misses.size();
+        const double partSize = (double)std::count_if(m_misses.begin(), m_misses.end(), [&, j = size_t(0)](const auto&) mutable { return j++ * parts.size() / m_misses.size() == part; });
+        for (const auto& [level, miss] : m_misses[i]) {
+            parts[part] += miss / (double)m_misses[i].size() / partSize;
+            perHeight.try_emplace(level, Eigen::Vector3d::Zero()).first->second += miss / (double)m_misses.size();
+        }
+    }
+    Eigen::Vector3d shift = Eigen::Vector3d::Zero();
+    for (const auto& part : parts)
+        shift += part / (double)parts.size();
+    for (const auto& part : parts)
+        if (std::any_of(parts.begin(), parts.end(), [&](const auto& other) { return horizontal(part - other) > k_CHECK_MAX_CHANGE_METERS; }))
+            return std::nullopt;
+    // Straight legs and a straight back keep the distances between the head, the waist and the feet. So if the waist and
+    // the feet are both off from the head by the same height, it's the trackers. The floor doesn't matter for this, that
+    // one can be wrong by itself
+    Heights tall = perHeight;
+    for (auto& [level, miss] : tall) {
+        std::vector<double> heights;
+        for (const auto& sample : m_misses)
+            heights.push_back(sample.at(level).y());
+        const auto it = heights.begin() + (std::ptrdiff_t)(k_TALL * (double)heights.size());
+        std::nth_element(heights.begin(), it, heights.end());
+        miss.y() = *it;
+    }
+    shift.y() = 0.0;
+    for (const auto& [level, miss] : tall)
+        shift.y() += miss.y() / (double)tall.size();
+    const auto [lowest, highest] = std::minmax_element(tall.begin(), tall.end(), [](const auto& a, const auto& b) { return a.second.y() < b.second.y(); });
+    // what an older version remembered can't tell, it measured from the headset
+    const bool sameHeight = options.checkHeight && (!m_wornUnchecked || m_worn.fromNeck) && std::abs(shift.y()) <= k_CHECK_MAX_OFF_HEIGHT_METERS && highest->second.y() - lowest->second.y() <= k_CHECK_MAX_HEIGHT_CHANGE_METERS;
+    for (const auto& [level, miss] : perHeight) {
+        // at the wrong height, or too far away: not being worn
+        if ((!sameHeight && std::abs(miss.y()) > k_CHECK_MAX_HEIGHT_MISS_METERS) || std::any_of(perHeight.begin(), perHeight.end(), [&](const auto& other) { return horizontal(miss - other.second) > k_CHECK_MAX_DISAGREEMENT_METERS; }))
+            return std::nullopt;
+    }
+    if (horizontal(shift) > (m_wornUnchecked ? k_WORN_MAX_OFF_METERS : k_MAX_MISFIT_METERS))
+        return std::nullopt;
+    if (!sameHeight)
+        shift.y() = 0.0;
+    heightKnown = sameHeight;
     return shift;
+}
+
+std::optional<Correction> Realigner::undoJump(const Snapshot& now)
+{
+    if (now.head) {
+        if (m_lastHead && (now.head->pos - m_lastHead->second).norm() > k_JUMP_METERS + k_JUMP_METERS_PER_SEC * (now.time - m_lastHead->first))
+            m_headJumpedAt = now.time;
+        m_lastHead = { now.time, now.head->pos };
+    }
+    if (now.standing) {
+        if (m_standing && !(m_standing->pos.isApprox(now.standing->pos, 1e-6) && m_standing->rot.isApprox(now.standing->rot, 1e-6))) {
+            if (!m_standingBefore)
+                m_standingBefore = m_standing;
+            m_standingMovedAt = now.time;
+            // A headset keeps measuring its floor again, a few millimetres at a time and hundreds of times in an
+            // evening. That isn't the room moving, and it would keep the T-pose listening all evening
+            if ((m_standing->pos - now.standing->pos).norm() > k_MANUAL_ROOM_MOVED_METERS || m_standing->rot.angularDistance(now.standing->rot) > k_MANUAL_ROOM_MOVED_TURN)
+                m_poseUntil = now.time + k_MANUAL_WINDOW_SEC;
+        }
+        m_standing = now.standing;
+    }
+    // a sleep is up to the boundary
+    if (!options.undoJumps || (m_state != State::Learning && m_state != State::Refining)) {
+        m_standingBefore.reset();
+        return std::nullopt;
+    }
+    if (!m_standingBefore)
+        return std::nullopt;
+    if (!now.head) {
+        m_standingMovedAt = now.time; // where the headset comes back will tell
+        return std::nullopt;
+    }
+    if (std::isnan(m_headJumpedAt) || std::abs(m_headJumpedAt - m_standingMovedAt) > k_JUMP_TOGETHER_SEC) {
+        if (now.time - m_standingMovedAt > k_JUMP_TOGETHER_SEC)
+            m_standingBefore.reset(); // the user did it
+        return std::nullopt;
+    }
+
+    const Pose before = *m_standingBefore;
+    m_standingBefore.reset();
+    const Eigen::Quaterniond back = m_standing->rot.conjugate();
+    const Eigen::Quaterniond rot = back * before.rot;
+    const auto turn = twist(rot);
+    if (!turn || rot.angularDistance(turned(*turn)) > k_JUMP_MAX_TILT)
+        return std::nullopt;
+    const Correction c { *turn, back * (before.pos - m_standing->pos) };
+    const Eigen::Vector3d center = now.trackers.empty() ? now.head->pos : trackerCenter(now);
+    if ((c.apply(center) - center).norm() < k_ROOM_SAME_METERS && std::abs(c.turn) < k_ROOM_SAME_TURN)
+        return std::nullopt;
+    for (auto& corner : m_room)
+        corner = c.apply(corner);
+    m_state = State::Learning; // what it was easing out was measured before the jump
+    m_fit = {};
+    m_misses.clear();
+    m_firstLook.reset();
+    m_event = Event::JumpUndone;
+    return c;
+}
+
+std::optional<Correction> Realigner::checkWorn(const Snapshot& now)
+{
+    if (!options.rememberWorn)
+        m_wornUnchecked = false;
+    if (!options.afterWalkOut && !options.manualPose && !m_wornUnchecked)
+        return std::nullopt;
+    watchForBreaks(now);
+    auto c = options.afterWalkOut || m_wornUnchecked ? checkAfterWalkOut(now) : std::nullopt;
+    if (options.manualPose && m_event == Event::None && !(m_state == State::WaitingForPose && options.tPose))
+        c = manualPose(now);
+    return c;
+}
+
+std::optional<Correction> Realigner::turnFromWalk(const Snapshot& now)
+{
+    if (!options.turnFromWalk) {
+        m_steps.clear();
+        m_walkArmed = false;
+        m_walkUntil = NAN;
+        return std::nullopt;
+    }
+    // not while something else is working out where they belong
+    const bool settled = m_state == State::Learning || (m_state == State::WaitingForPose && !m_roomMove);
+    if (!settled || !now.head || now.trackers.empty()) {
+        m_steps.clear();
+        return std::nullopt;
+    }
+    if (m_walkArmed) {
+        m_walkArmed = false;
+        m_walkUntil = now.time + k_WALK_LISTEN_SEC;
+    }
+    if (!(now.time < m_walkUntil)) {
+        m_steps.clear();
+        return std::nullopt;
+    }
+    if (!m_steps.empty() && now.time - m_steps.back().time > k_WALK_MAX_GAP_SEC)
+        m_steps.clear();
+    Step step { now.time, now.head->pos, headYaw(*now.head), now.head->pos + now.head->rot * Eigen::Vector3d(0.0, -k_NECK_DOWN_METERS, k_NECK_BACK_METERS), {} };
+    for (const auto& [serial, pose] : now.trackers)
+        step.trackers[serial] = pose.pos;
+    m_steps.push_back(std::move(step));
+    while (now.time - m_steps.front().time > k_WALK_SEC)
+        m_steps.pop_front();
+    if (now.time - m_steps.front().time < k_WALK_SEC - k_WALK_MAX_GAP_SEC)
+        return std::nullopt;
+
+    // On the floor, as complex numbers: turning one path onto the other is then one multiplication. `sum` is the path
+    // of a point about its own middle, multiplied with the head's
+    using Point = std::complex<double>;
+    const auto onFloor = [](const Eigen::Vector3d& p) { return Point(p.x(), p.z()); };
+    const double count = (double)m_steps.size();
+    Point headMiddle = 0.0;
+    for (const auto& s : m_steps)
+        headMiddle += onFloor(s.head) / count;
+    double headSquared = 0.0;
+    for (const auto& s : m_steps)
+        headSquared += std::norm(onFloor(s.head) - headMiddle);
+    struct Path {
+        Point middle = 0.0;
+        Point sum = 0.0;
+        double squared = 0.0;
+    };
+    const auto pathOf = [&](const auto& where) {
+        Path path;
+        for (const auto& s : m_steps)
+            path.middle += where(s) / count;
+        for (const auto& s : m_steps) {
+            const Point p = where(s) - path.middle;
+            path.sum += (onFloor(s.head) - headMiddle) * std::conj(p);
+            path.squared += std::norm(p);
+        }
+        return path;
+    };
+    // the trackers that were there all along, and went along. one on a desk didn't
+    std::map<std::string, Path> paths;
+    double furthest = 0.0;
+    for (const auto& [serial, position] : m_steps.front().trackers) {
+        if (!std::all_of(m_steps.begin(), m_steps.end(), [&](const Step& s) { return s.trackers.contains(serial); }))
+            continue;
+        const Path path = pathOf([&](const Step& s) { return onFloor(s.trackers.at(serial)); });
+        furthest = std::max(furthest, path.squared);
+        paths[serial] = path;
+    }
+    // One that stayed put where they walked is a foot on the floor: leaning far over moves the head and a chest
+    // tracker like a walk does, but not the feet. One that lies further away doesn't count
+    for (const auto& [serial, path] : paths)
+        if (path.squared < 0.25 * furthest && std::abs(path.middle - headMiddle) < k_WALK_NEARBY_METERS)
+            return std::nullopt;
+    const size_t there = paths.size();
+    std::erase_if(paths, [&](const auto& p) { return p.second.squared < 0.25 * furthest; });
+    // one of several is a tracker carried in the hand
+    if (paths.empty() || (paths.size() == 1 && there > 1))
+        return std::nullopt;
+    const Path all = pathOf([&](const Step& s) {
+        Point p = 0.0;
+        for (const auto& [serial, path] : paths)
+            p += onFloor(s.trackers.at(serial)) / (double)paths.size();
+        return p;
+    });
+    if (all.squared / count < k_WALK_MIN_METERS * k_WALK_MIN_METERS || headSquared <= 0.0)
+        return std::nullopt;
+    if (std::abs(all.sum) < k_WALK_AGREE * std::sqrt(all.squared * headSquared))
+        return std::nullopt;
+    const double stretch = std::sqrt(headSquared / all.squared);
+    if (stretch > k_WALK_MAX_STRETCH || stretch < 1.0 / k_WALK_MAX_STRETCH)
+        return std::nullopt;
+    // a turn about the vertical by `a` multiplies a point on the floor with exp(-i a)
+    const double turn = -std::arg(all.sum);
+    for (const auto& [serial, path] : paths)
+        if (std::abs(wrap(-std::arg(path.sum) - turn)) > k_WALK_TRACKERS_AGREE)
+            return std::nullopt;
+
+    // one walk is the answer, whatever it says
+    const std::deque<Step> steps = std::exchange(m_steps, {});
+    m_walkUntil = NAN;
+    if (std::abs(turn) < k_WALK_OFF_TURN)
+        return std::nullopt;
+
+    // Turned by this much, they're only in the right place at one spot, if at all. So this also puts their middle
+    // back where it's worn from the head, or under the neck when that isn't known
+    Correction c { turn, Eigen::Vector3d::Zero() };
+    const Eigen::Vector3d from(all.middle.real(), 0.0, all.middle.imag());
+    Eigen::Vector3d to = Eigen::Vector3d::Zero();
+    const bool known = std::all_of(paths.begin(), paths.end(), [&](const auto& p) { return m_worn.trackers.contains(p.first); })
+        && std::all_of(steps.begin(), steps.end(), [](const Step& s) { return s.yaw.has_value(); });
+    Eigen::Vector3d worn = Eigen::Vector3d::Zero();
+    if (known) {
+        for (const auto& [serial, path] : paths)
+            worn += m_worn.trackers.at(serial) / (double)paths.size();
+    }
+    for (const auto& s : steps)
+        to += (known ? s.head + turned(*s.yaw) * worn : s.neck) / count;
+    c.shift = to - c.rotation() * from;
+    c.shift.y() = 0.0;
+
+    // all of it was learned while they were turned
+    m_model.clear();
+    m_olderModels.clear();
+    m_modelBeforeLoss.reset();
+    m_misses.clear();
+    m_firstLook.reset();
+    m_fit = {};
+    m_recent.clear();
+    // and where they're worn gets compared once more, now that the turn is out of the way. that's also what fixes the height
+    m_wornUnchecked = options.rememberWorn && !m_worn.trackers.empty();
+    if (m_state != State::Learning) {
+        // the boundary it still waits for is compared with where the trackers are now
+        for (auto& corner : m_room)
+            corner = c.apply(corner);
+    }
+    // A boundary kept from before a sleep belonged to where the trackers were. Now they go with the boundary of today,
+    // or the next restart turns them once more
+    m_keepRoom = false;
+    m_event = Event::WalkTurnRealigned;
+    return c;
 }
 
 std::optional<Correction> Realigner::update(const Snapshot& now)
 {
+    auto c = updateChecks(now);
+    if (c) {
+        m_steps.clear(); // the trackers just moved
+        return c;
+    }
+    if (m_event != Event::None)
+        return c;
+    return turnFromWalk(now);
+}
+
+std::optional<Correction> Realigner::updateChecks(const Snapshot& now)
+{
     m_event = Event::None;
     if (m_startingUp && !options.afterRestart)
-        reset();
+        forgetExceptWorn();
 
     if (now.head) {
         m_headLostSince = NAN;
@@ -726,21 +1471,28 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
             onSleep();
     }
 
+    if (const auto c = undoJump(now))
+        return c;
+
     switch (m_state) {
     case State::Learning:
-        if (now.head && !now.room.empty() && !m_keepRoom)
+        if (now.head && !now.room.empty() && !m_keepRoom && !m_standingBefore) {
             m_room = now.room;
+            m_roomMap = now.roomMap;
+        }
         learn(now);
-        return options.tPoseAnyTime ? anyTimePose(now) : std::nullopt;
+        updateWorn(now);
+        return checkWorn(now);
 
     case State::Asleep:
         // the trackers may be off from here on, and the old boundary still belongs to the calibration. keeping it
-        // lets the next restart fix this
+        // lets the next restart fix this. The fixes that work by themselves carry on once the headset is back: taking
+        // it off for a moment shouldn't end them until the next calibration
         if (!m_startingUp && !options.afterSleep) {
-            if (!options.tPoseAnyTime || !now.head)
+            if ((!options.afterWalkOut && !options.manualPose && !options.undoJumps && !options.turnFromWalk) || !now.head)
                 return std::nullopt;
             m_state = State::Learning;
-            if (hasLearnedEnough())
+            if (hasLearnedEnough() && !m_modelBeforeLoss)
                 m_modelBeforeLoss = { now.time, m_model };
             m_keepRoom = true;
             return std::nullopt;
@@ -771,6 +1523,17 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
         if (m_state != State::WaitingForPose)
             return std::nullopt;
         if (m_startingUp || !hasLearnedEnough()) {
+            // The headset can start without knowing its room, and then it can take minutes to get a boundary. Until then
+            // there's only how they were worn. If the boundary still comes, it's compared with the corrected one
+            if (m_startingUp && m_wornUnchecked && options.rememberWorn && now.room.empty()) {
+                const auto c = checkAfterWalkOut(now);
+                if (c) {
+                    for (auto& corner : m_room)
+                        corner = c->apply(corner);
+                }
+                if (m_event != Event::None)
+                    return c;
+            }
             // SteamVR and the app can start long before the trackers are on and worn, so there's no limit on that.
             // only a different boundary ends it: carry on with the calibration as it is
             if (now.room.empty() || m_roomMove)
@@ -788,10 +1551,10 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
         if (!now.trackers.empty()) {
             if (const auto yaw = headYaw(*now.head); yaw && now.head->pos.y() - now.floor > 0.9 * m_uprightHeight)
                 addToFit(m_fit, now, *yaw, {}, {});
-            if (m_fit.lastTime - m_fit.firstTime >= k_CHECK_SEC) {
+            if (!options.afterWalkOut && m_fit.lastTime - m_fit.firstTime >= k_CHECK_SEC) {
                 const auto c = solve(m_fit);
                 const Eigen::Vector3d center = trackerCenter(now);
-                if (c && horizontal(c->apply(center) - center) < 0.08 && std::abs(c->turn) < 12.0 * k_DEG && std::abs(m_floorMoved) < k_OFF_VERTICAL_METERS) {
+                if (c && horizontal(c->apply(center) - center) < 0.08 && std::abs(c->turn) < k_NOT_TURNED && std::abs(m_floorMoved) < k_OFF_VERTICAL_METERS) {
                     m_floorMoved = 0.0;
                     m_state = State::Learning;
                     m_event = Event::NotNeeded;
@@ -801,25 +1564,55 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
             }
         }
 
+        m_heightChecked = false;
+        // a verdict that isn't used below must not cost what it was made from: what's remembered from the last run and
+        // what was learned since are all the T-pose has to go by
+        const bool unchecked = m_wornUnchecked;
+        std::optional<Model> learnedSoFar;
+        if (unchecked)
+            learnedSoFar = m_model;
+        if (const auto c = checkWorn(now); m_event != Event::None) {
+            if (m_event != Event::PoseNotNeeded) {
+                // it only sees sideways moves. moving them for a turn would only be right in one spot. A floor that came
+                // back at another height is left to the T-pose too, unless this check compared the height itself: then
+                // it's right whatever the floor did, and nobody has to hold a pose for it
+                const auto average = solve(std::exchange(m_fit, {}));
+                if (average && std::abs(average->turn) < k_NOT_TURNED && (std::abs(m_floorMoved) < k_OFF_VERTICAL_METERS || m_heightChecked)) {
+                    m_floorMoved = 0.0;
+                    m_state = State::Learning;
+                    m_recent.clear();
+                    return c;
+                }
+                m_checkPending = true;
+                // Their height is another matter. It's measured from the neck down, and that's the same whichever way the
+                // headset came back turned. So that part is used now, and the floor's own move isn't added on top of it.
+                // The T-pose is still wanted for the rest
+                const bool heightOnly = m_heightChecked && (!c || (c->shift.x() == 0.0 && c->shift.z() == 0.0));
+                if (heightOnly)
+                    m_floorMoved = 0.0;
+                if (unchecked) {
+                    m_wornUnchecked = true;
+                    m_model = std::move(*learnedSoFar);
+                }
+                if (heightOnly && c)
+                    return c;
+                m_event = Event::None;
+            }
+        }
+
         if (!options.tPose || now.trackers.empty()) {
-            m_recent.clear();
+            if (options.tPose || !options.manualPose)
+                m_recent.clear();
             return std::nullopt;
         }
-        // the headset's own controllers say more, but they can be lying around while others are held
-        Snapshot pose = now;
-        const bool handsAreOff = !isTPose(now, false);
-        if (handsAreOff) {
-            pose.leftHand = now.leftHandWithTrackers;
-            pose.rightHand = now.rightHandWithTrackers;
-        }
-        if (handsAreOff != m_recentHandsAreOff)
+        bool handsAreOff = false;
+        const auto pose = poseFrom(now, handsAreOff);
+        if (!pose || handsAreOff != m_recentHandsAreOff)
             m_recent.clear();
         m_recentHandsAreOff = handsAreOff;
-        if (handsAreOff && !isTPose(pose, true)) {
-            m_recent.clear();
+        if (!pose)
             return std::nullopt;
-        }
-        m_recent.push_back(pose);
+        m_recent.push_back(*pose);
         while (m_recent.size() > 2 && now.time - m_recent[1].time >= k_POSE_HOLD_SEC)
             m_recent.pop_front();
         if (!isHeldStill(k_POSE_HOLD_SEC))
@@ -858,8 +1651,10 @@ std::optional<Correction> Realigner::update(const Snapshot& now)
     }
 
     case State::Refining:
-        if (now.head && !now.room.empty() && !m_keepRoom)
+        if (now.head && !now.room.empty() && !m_keepRoom) {
             m_room = now.room;
+            m_roomMap = now.roomMap;
+        }
         return refine(now);
     }
     return std::nullopt;

@@ -3,6 +3,7 @@
 #include "ipc_server.h"
 #include "latency_estimator.h"
 #include <Eigen/Geometry>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <openvr_driver.h>
@@ -50,18 +51,18 @@ public:
         return index < vr::k_unMaxTrackedDeviceCount && index != vr::k_unTrackedDeviceIndexInvalid && index != vr::k_unTrackedDeviceIndexOther;
     }
 
-    [[nodiscard]] inline bool IsPoseValid(const vr::DriverPose_t pose) const
+    [[nodiscard]] inline bool IsPoseValid(const vr::DriverPose_t& pose) const
     {
         return pose.deviceIsConnected && pose.poseIsValid && pose.result == vr::ETrackingResult::TrackingResult_Running_OK;
     }
 
-    [[nodiscard]] inline bool IsPoseValid(const vr::TrackedDevicePose_t pose) const
+    [[nodiscard]] inline bool IsPoseValid(const vr::TrackedDevicePose_t& pose) const
     {
         return pose.bDeviceIsConnected && pose.bPoseIsValid && pose.eTrackingResult == vr::ETrackingResult::TrackingResult_Running_OK;
     }
 
 private:
-    void holdBaseStation(vr::DriverPose_t& pose) const;
+    void holdBaseStation(vr::DriverPose_t& pose);
     void applyCalibrationToPose(vr::DriverPose_t& pose, vr::HmdQuaternion_t rotation, vr::HmdVector3d_t pos, double scale);
     double getTransformRate(DeltaSize delta) const;
     DeltaSize getTransformDeltaSize(DeltaSize priorDelta, const Eigen::Vector3d& deviceWorldPos, const Pose_t& current, const Pose_t& target) const;
@@ -70,13 +71,15 @@ private:
     ipc::Server m_ipcServer;
     ipc::protocol::Command_SetAlignmentSpeedParams_t m_alignmentParams = {};
 
-    double m_fVsyncPredictionTime = 0.0;
+    std::atomic<double> m_fVsyncPredictionTime = 1.0 / 90.0;
     ipc::protocol::SharedData_HmdMetadata m_hmdMetaData = {};
 
     ipc::protocol::Command_SetDeviceTransform_t m_transforms[vr::k_unMaxTrackedDeviceCount] = {};
     ipc::protocol::SharedData_StationHold m_stationHold = {};
     DeviceCalibration_t m_cachedCalibrations[vr::k_unMaxTrackedDeviceCount] = {}; // cache of calibrations for relative calibration
     vr::DriverPose_t m_poses[vr::k_unMaxTrackedDeviceCount] = {}; // raw poses
+    std::mutex m_posesMutex; // every device updates its own from its own thread, and relative calibration reads two others
+    std::mutex m_stationHoldMutex;
     LatencyEstimator m_latencyEstimator;
     std::mutex m_systemButtonMutex;
     ipc::protocol::SharedData_SystemButton m_systemButton = {};

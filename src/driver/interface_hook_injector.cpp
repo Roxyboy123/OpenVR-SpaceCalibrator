@@ -105,18 +105,22 @@ static void HookDriverInput(vr::IVRDriverContext* pDriverContext)
 
 static void* DetourGetGenericInterface(vr::IVRDriverContext* _this, const char* pchInterfaceVersion, vr::EVRInitError* peError)
 {
-    LOG_HOOKING_DEBUG("ServerTrackedDeviceProvider::DetourGetGenericInterface({})", pchInterfaceVersion);
     auto originalInterface = GetGenericInterfaceHook.originalFunc(_this, pchInterfaceVersion, peError);
+    if (!pchInterfaceVersion)
+        return originalInterface;
+    LOG_HOOKING_DEBUG("ServerTrackedDeviceProvider::DetourGetGenericInterface({})", pchInterfaceVersion);
 
     if (std::strcmp("IVRServerDriverHost_005", pchInterfaceVersion) == 0) {
-        if (!IHook::Exists(TrackedDevicePoseUpdatedHook005.name)) {
-            TrackedDevicePoseUpdatedHook005.CreateHookInObjectVTable(originalInterface, 1, reinterpret_cast<void*>(&DetourTrackedDevicePoseUpdated005));
-            IHook::Register(&TrackedDevicePoseUpdatedHook005);
+        // a driver can ask for a version that this SteamVR doesn't have
+        if (originalInterface && !IHook::Exists(TrackedDevicePoseUpdatedHook005.name)) {
+            if (TrackedDevicePoseUpdatedHook005.CreateHookInObjectVTable(originalInterface, 1, reinterpret_cast<void*>(&DetourTrackedDevicePoseUpdated005)))
+                IHook::Register(&TrackedDevicePoseUpdatedHook005);
         }
     } else if (std::strcmp("IVRServerDriverHost_006", pchInterfaceVersion) == 0) {
-        if (!IHook::Exists(TrackedDevicePoseUpdatedHook006.name)) {
-            TrackedDevicePoseUpdatedHook006.CreateHookInObjectVTable(originalInterface, 1, reinterpret_cast<void*>(&DetourTrackedDevicePoseUpdated006));
-            IHook::Register(&TrackedDevicePoseUpdatedHook006);
+        // a driver can ask for a version that this SteamVR doesn't have
+        if (originalInterface && !IHook::Exists(TrackedDevicePoseUpdatedHook006.name)) {
+            if (TrackedDevicePoseUpdatedHook006.CreateHookInObjectVTable(originalInterface, 1, reinterpret_cast<void*>(&DetourTrackedDevicePoseUpdated006)))
+                IHook::Register(&TrackedDevicePoseUpdatedHook006);
         }
     }
 

@@ -50,7 +50,7 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
         const char* szGlfwError = nullptr;
         glfwGetError(&szGlfwError);
         LOG_FATAL("Failed to initialise GLFW, got {}.", szGlfwError);
-        platform::showMessageDialog("An error occured initialising Space Calibrator Nova", "Failed to initialize GLFW");
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", "Failed to initialize GLFW");
         return false;
     }
 
@@ -71,7 +71,7 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     m_glfwWindow = glfwCreateWindow(m_windowWidth, m_windowHeight, "Space Calibrator", nullptr, nullptr);
     if (!m_glfwWindow) {
         LOG_FATAL("Failed to create GLFW window");
-        platform::showMessageDialog("An error occured initialising Space Calibrator Nova", "Failed to create GLFW window");
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", "Failed to create GLFW window");
         return false;
     }
 
@@ -84,7 +84,7 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     if (!m_graphicsContext->initialiseGraphicsApi(m_glfwWindow)) {
         std::string szApiInitFail = fmt::format("Failed to load {}", k_GRAPHICS_API_STRINGS[(uint32_t)gfxApi]);
         LOG_FATAL("{}", szApiInitFail);
-        platform::showMessageDialog("An error occured initialising Space Calibrator Nova", szApiInitFail);
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", szApiInitFail);
         return false;
     }
 
@@ -106,10 +106,12 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
 
     // Load icon and set it in the window
     GLFWimage images[1] = {};
-    std::string iconPath = (platform::getExeDir() / "taskbar_icon.png").string();
+    std::string iconPath = util::toUtf8(platform::getExeDir() / "taskbar_icon.png");
     images[0].pixels = stbi_load(iconPath.c_str(), &images[0].width, &images[0].height, 0, 4);
-    glfwSetWindowIcon(m_glfwWindow, 1, images);
-    stbi_image_free(images[0].pixels);
+    if (images[0].pixels) {
+        glfwSetWindowIcon(m_glfwWindow, 1, images);
+        stbi_image_free(images[0].pixels);
+    }
 
     ImGui::CreateContext();
     ImPlot::CreateContext();
@@ -136,42 +138,42 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     };
 
     // default font
-    std::string fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "Poppins-Regular.ttf").string();
+    std::string fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "Poppins-Regular.ttf");
     cfg.GlyphExcludeRanges = NULL;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = false;
     cfg.PixelSnapH = false;
     ImGui::fonts::pDefault = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MPLUS1p-Regular.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MPLUS1p-Regular.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansSC-Regular.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansSC-Regular.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansTC-Regular.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansTC-Regular.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansKR-Regular.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansKR-Regular.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MaterialSymbolsSharp_FILL.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MaterialSymbolsSharp_FILL.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 4.0f;
     cfg.MergeMode = true;
@@ -179,42 +181,42 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
     // bold font
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "Poppins-Bold.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "Poppins-Bold.ttf");
     cfg.GlyphExcludeRanges = NULL;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = false;
     cfg.PixelSnapH = false;
     ImGui::fonts::pHeading = io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MPLUS1p-Bold.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MPLUS1p-Bold.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansSC-Bold.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansSC-Bold.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansTC-Bold.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansTC-Bold.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansKR-Bold.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "NotoSansKR-Bold.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 0.0f;
     cfg.MergeMode = true;
     cfg.PixelSnapH = false;
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
-    fontPath = (util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MaterialSymbolsSharp_FILL.ttf").string();
+    fontPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "assets" / "fonts" / "MaterialSymbolsSharp_FILL.ttf");
     cfg.GlyphExcludeRanges = k_RANGE_CORE_LATIN;
     cfg.GlyphOffset.y = 4.0f;
     cfg.MergeMode = true;
@@ -222,7 +224,12 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     io.Fonts->AddFontFromFileTTF(fontPath.c_str(), 24.0f, &cfg);
 
     ImGui_ImplGlfw_InitForOther(m_glfwWindow, true);
-    m_graphicsContext->initialiseWindow(m_glfwWindow, m_windowWidth, m_windowHeight);
+    if (!m_graphicsContext->initialiseWindow(m_glfwWindow, m_windowWidth, m_windowHeight)) {
+        // drawing anything would crash
+        LOG_FATAL("Failed to set up the {} renderer for the window", k_GRAPHICS_API_STRINGS[(uint32_t)gfxApi]);
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", fmt::format("Failed to set up {} for the window", k_GRAPHICS_API_STRINGS[(uint32_t)gfxApi]));
+        return false;
+    }
 
     ImGui::StyleColorsDark();
     SetupImGuiStyle();
@@ -364,9 +371,12 @@ void Window::RunLoop()
     bool bKeyboardJustClosed = false;
     char textBuf[0x400] = {};
 
-    while (!glfwWindowShouldClose(m_glfwWindow)) {
+    bool quit = false;
+    while (!quit && !glfwWindowShouldClose(m_glfwWindow)) {
         double time = glfwGetTime();
         VRState::getInstance()->updateVrState();
+        if (VRState::getInstance()->isQuitRequested())
+            break;
         CalibrationManager::getInstance()->calibrationTick(time);
 #if OS_WINDOWS
         // a base station was moved: blink the taskbar button a few times, then Windows keeps it orange until the window is
@@ -508,10 +518,14 @@ void Window::RunLoop()
                 }
 
                 case vr::VREvent_Quit:
-                    return;
+                    // not return, or what's after the loop doesn't run
+                    quit = true;
+                    break;
                 }
             }
         }
+        if (quit)
+            break;
 
         if (windowVisible || dashboardVisible) {
             auto& io = ImGui::GetIO();
@@ -570,7 +584,8 @@ void Window::RunLoop()
                 std::this_thread::sleep_for(std::chrono::duration<double>(waitTime));
             }
 
-            lastFrameStartTime += targetFrameTime;
+            // not from where it should have started, or it wouldn't wait at all for as long as the window was open before
+            lastFrameStartTime = std::max(lastFrameStartTime + targetFrameTime, glfwGetTime() - targetFrameTime);
         }
     }
 

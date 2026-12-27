@@ -12,7 +12,8 @@
 // all still, they're compared with that. It's a bump when:
 // - every tracker moved, as one rigid piece (the distances between them stayed the same),
 // - they all started moving at the same instant (a body never moves the waist and both feet in the same frame),
-// - the headset didn't come along with them (walking somewhere moves the headset too),
+// - the headset didn't come along with them (walking somewhere moves the headset too), and didn't move half as far
+//   or more the same way (leaning while shifting in a seat can take it further than them),
 // - and SteamVR didn't change its own estimate of the stations or switch stations in between.
 //
 // Tested against a recording of a real bump (a station rocked and set back about 3 degrees turned, trackers off by
@@ -39,10 +40,13 @@ constexpr double k_SAME_SHAPE = 0.03; // m, the distances between trackers may c
 constexpr double k_RIGID_FIT = 0.02; // m, how well one rigid move has to explain where they went
 constexpr double k_HEAD_ALONG = 0.075; // m, the headset not following them by more than this...
 constexpr double k_HEAD_ALONG_RATIO = 0.5; // ...and by more than this much of how far they moved
+constexpr double k_HEAD_SAME_WAY_COS = 0.7; // ...or the headset moving within about 45 degrees of their direction
+constexpr double k_HEAD_LEAN_MAX = 0.5; // m, by no more than a lean or a seat shift
 constexpr double k_SAME_INSTANT = 0.3; // s, between the first and the last tracker starting to move
 constexpr double k_START_MOVING = 0.02; // m, counts as having started moving
 constexpr double k_FRAME_CHANGE = 0.01; // m, SteamVR re-estimating a station, or switching to another one
 constexpr double k_MAX_GAP = 120.0; // s, older still moments aren't compared with
+constexpr size_t k_MIN_DEVICES = 3; // with two, raising both arms or stepping sideways looks the same
 constexpr double k_WANTED_INTERVAL = 0.2; // s, it needs to be updated at least this often to tell when things started moving
 
 struct Device {
@@ -100,7 +104,7 @@ public:
     // allTracking false when any of them isn't tracking right now. Returns the bump once, when it's found.
     std::optional<Found> update(double time, const std::vector<Device>& devices, bool allTracking, const std::optional<Eigen::Vector3d>& head)
     {
-        if (!allTracking || !head || devices.size() < 2) {
+        if (!allTracking || !head || devices.size() < k_MIN_DEVICES) {
             reset();
             return std::nullopt;
         }
@@ -169,8 +173,18 @@ public:
         mean /= (double)pos.size();
         const Eigen::Vector3d headMoved = *head - m_baseHead;
         const double notAlong = std::hypot(headMoved.x() - mean.x(), headMoved.z() - mean.z());
-        // nothing moved, or the headset came along (walked somewhere): this is where they belong now
-        if (minShift < k_MIN_SHIFT || notAlong < std::max(k_HEAD_ALONG, k_HEAD_ALONG_RATIO * mean.norm())) {
+        // the headset moving the same way as the trackers, as far as half their shift or more: leaning while shifting in a
+        // seat can take it further than them, which the check above doesn't count as coming along. Only a short move
+        // (not someone carrying the headset off) mostly in their direction counts, and at least 5 cm, so a shift that is
+        // mostly up or down isn't ruled out by the headset wobbling
+        const double sideways = std::hypot(mean.x(), mean.z());
+        const double headSideways = std::hypot(headMoved.x(), headMoved.z());
+        const double headSameWay = sideways > 1e-6 ? (headMoved.x() * mean.x() + headMoved.z() * mean.z()) / sideways : 0.0;
+        const bool headLeanedAlong = headSameWay >= std::max(k_MIN_SHIFT, k_HEAD_ALONG_RATIO * sideways)
+            && headSameWay >= k_HEAD_SAME_WAY_COS * headSideways && headSideways <= k_HEAD_LEAN_MAX;
+        // nothing moved, or the headset came along (walked somewhere, or moved the same way): this is where they belong now
+        if (minShift < k_MIN_SHIFT || notAlong < std::max(k_HEAD_ALONG, k_HEAD_ALONG_RATIO * mean.norm())
+            || headLeanedAlong) {
             setBase(time, pos, *head);
             return std::nullopt;
         }

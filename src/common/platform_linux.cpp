@@ -229,6 +229,11 @@ std::filesystem::path compressFolder(const std::filesystem::path& parent, const 
     return spawnProcess("tar", { "-czf", archive.string(), "-C", parent.string(), name }, true, true) ? archive : std::filesystem::path {};
 }
 
+bool openLighthouseConsole(const std::filesystem::path&, const std::string&, std::stop_token)
+{
+    return false; // never tried there
+}
+
 void showFileInFileBrowser(const std::filesystem::path& file)
 {
     launchDirInFileBrowser(file.parent_path());

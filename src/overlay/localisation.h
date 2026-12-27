@@ -1,8 +1,10 @@
 #pragma once
 
+#include "locale_format.h"
 #include "log_formatters.h"
 #include "platform.h"
 #include <fmt/args.h>
+#include <exception>
 #include <string>
 #include <unordered_map>
 
@@ -85,4 +87,13 @@ private:
 }
 
 #define LOCALE_GET(key) ::spacecal::LocalisationManager::getInstance()->getString(key)
-#define LOCALE_FORMAT(key, ...) ::fmt::vformat(::spacecal::LocalisationManager::getInstance()->getString(key), ::fmt::make_format_args(__VA_ARGS__))
+
+namespace spacecal {
+// a translation with a placeholder that doesn't fit is shown as it was written, see locale_format.h
+template <typename... Args>
+std::string localeFormat(const std::string& key, const Args&... args)
+{
+    return formatOrAsWritten(LocalisationManager::getInstance()->getString(key), args...);
+}
+}
+#define LOCALE_FORMAT(key, ...) ::spacecal::localeFormat(key, __VA_ARGS__)

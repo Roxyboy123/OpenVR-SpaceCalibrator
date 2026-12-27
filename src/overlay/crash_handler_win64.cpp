@@ -13,7 +13,7 @@ namespace spacecal {
     wchar_t g_dumpsDirW[MAX_PATH] = { 0 };
 
     LONG WINAPI generate_minidump_handler(EXCEPTION_POINTERS* info) {
-        wchar_t dumpPath[MAX_PATH] = { 0 };
+        wchar_t dumpPath[MAX_PATH + 64] = { 0 }; // the folder, plus room for the file's name
 
         SYSTEMTIME systemTime = {};
         GetLocalTime(&systemTime);

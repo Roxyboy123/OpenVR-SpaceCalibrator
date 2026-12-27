@@ -4,7 +4,7 @@
 #include "platform.h"
 #include "util.h"
 
-#include <errno.h>
+#include <optional>
 
 BEGIN_EXTERNAL_HEADERS
 #include <filesystem>
@@ -119,82 +119,43 @@ bool LocalisationManager::loadLocalisationStrings(const Locale locale)
     return result;
 }
 
+static std::optional<glz::generic::object_t> readLocaleFile(const std::string& regionCode)
+{
+    const std::filesystem::path path = util::getSpaceCalibratorLangsDir() / (regionCode + ".json");
+    const auto content = util::readFile(path);
+    if (!content) {
+        LOG_WARNING("The locale file \"{0}\" doesn't exist or couldn't be read.", util::toUtf8(path));
+        return std::nullopt;
+    }
+    glz::generic json {};
+    const glz::error_ctx jsonError = glz::read_jsonc(json, *content);
+    if (jsonError.ec != glz::error_code::none) {
+        LOG_WARNING("Failed to parse JSON for locale file \"{0}\". {1}.", util::toUtf8(path), glz::format_error(jsonError, *content));
+        return std::nullopt;
+    }
+    if (!json.is_object() || json.empty()) {
+        LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected a JSON object with strings.", util::toUtf8(path));
+        return std::nullopt;
+    }
+    return std::move(json.get_object());
+}
+
 bool LocalisationManager::loadLocaleFromFile(const Locale locale)
 {
-    auto rootDir = util::getSpaceCalibratorLangsDir();
-    std::string langPath = (rootDir / (getLocaleAsRegionString(locale) + ".json")).string();
-
-    errno = 0;
-    FILE* localeFile = fopen(langPath.c_str(), "rb");
-    if (!localeFile) {
-        switch (errno) {
-        case ENOENT:
-            LOG_WARNING("The locale file \"{0}\" does not exist on disk.", langPath);
-            return false;
-        case EACCES:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded due to misconfigured permissions.", langPath);
-            return false;
-        case EMFILE:
-        case ENFILE:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded as too many files are open on the system.", langPath);
-            return false;
-        case EFBIG:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded as it was too large.", langPath);
-            return false;
-        default:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded due to an unknown error ({1}).", langPath, errno);
-            return false;
-        }
-    }
-    if (localeFile) {
-        // Read to std::string
-        fseek(localeFile, 0, SEEK_END);
-        size_t localeFileSize = ftell(localeFile);
-        std::string buffer;
-        buffer.resize(localeFileSize);
-        rewind(localeFile);
-        fread(&buffer[0], 1, localeFileSize, localeFile);
-        fclose(localeFile);
-        localeFile = nullptr;
-
-        glz::generic json {};
-        glz::error_ctx jsonError = glz::read_jsonc(json, buffer);
-        if (jsonError.ec != glz::error_code::none) {
-            LOG_WARNING("Failed to parse JSON for locale file \"{0}\". {1}.", langPath, jsonError.custom_error_message);
-            return false;
-        }
-        if (json.empty()) {
-            LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON object, got empty file.", langPath);
-            return false;
-        }
-        if (!json.is_object()) {
-            LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON object, got another type.", langPath);
-            return false;
-        }
-
-        // JSON is in expected format, awesome!
-        // Therefore, we should iterate through it and begin loading the key value pairs into memory
-        glz::generic::object_t jsonObject = json.as<glz::generic::object_t>();
-        for (std::pair<const std::string, glz::generic> elem : jsonObject) {
-            if (elem.first.empty()) {
-                LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON key-value pair of type string, got invalid key.", langPath);
-                continue;
-            }
-            if (!elem.second.is_string()) {
-                LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON key-value pair of type string, got another value type.", langPath);
-                continue;
-            }
-            m_localisedStrings[elem.first] = elem.second.get_string();
-        }
-        LOG_INFO("Loaded locale file \"{0}\"...", langPath);
-
-        return true;
-    } else {
-        LOG_WARNING("The locale file \"{0}\" could not be found on the disk.", langPath);
+    const std::string regionCode = getLocaleAsRegionString(locale);
+    const auto strings = readLocaleFile(regionCode);
+    if (!strings)
         return false;
-    }
 
-    return false;
+    for (const auto& [key, value] : *strings) {
+        if (key.empty() || !value.is_string()) {
+            LOG_WARNING("Ignoring \"{0}\" in the locale file for {1}, as only strings with a key can be used.", key, regionCode);
+            continue;
+        }
+        m_localisedStrings[key] = value.get_string();
+    }
+    LOG_INFO("Loaded the locale file for {0}...", regionCode);
+    return true;
 }
 
 void LocalisationManager::loadNativeNameForLocale(const Locale locale, const std::string& regionCode)
@@ -203,70 +164,22 @@ void LocalisationManager::loadNativeNameForLocale(const Locale locale, const std
         return;
     }
 
-    const auto rootDir = util::getSpaceCalibratorLangsDir();
-    std::string langPath = (rootDir / (regionCode + ".json")).string();
-    std::string expectedKey = "languages_" + regionCode;
-
     // fallback to the loaded locale string
+    const std::string expectedKey = "languages_" + regionCode;
     m_nativeLanguageNames[locale] = getString(expectedKey);
 
-    errno = 0;
-    FILE* file = fopen(langPath.c_str(), "rb");
-    if (!file) {
-        switch (errno) {
-        case ENOENT:
-            LOG_WARNING("The locale file \"{0}\" does not exist on disk.", langPath);
-            return;
-        case EACCES:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded due to misconfigured permissions.", langPath);
-            return;
-        case EMFILE:
-        case ENFILE:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded as too many files are open on the system.", langPath);
-            return;
-        case EFBIG:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded as it was too large.", langPath);
-            return;
-        default:
-            LOG_WARNING("The locale file \"{0}\" could not be loaded due to an unknown error ({1}).", langPath, errno);
-            return;
-        }
-    }
-
-    fseek(file, 0, SEEK_END);
-    size_t localeFileSize = ftell(file);
-    std::string buffer;
-    buffer.resize(localeFileSize);
-    rewind(file);
-    fread(&buffer[0], 1, localeFileSize, file);
-    fclose(file);
-
-    glz::generic json {};
-    glz::error_ctx jsonError = glz::read_jsonc(json, buffer);
-    if (jsonError.ec != glz::error_code::none) {
-        LOG_WARNING("Failed to parse JSON for locale file \"{0}\". {1}.", langPath, jsonError.custom_error_message);
+    // not every language is translated yet
+    std::error_code ec;
+    if (!std::filesystem::exists(util::getSpaceCalibratorLangsDir() / (regionCode + ".json"), ec))
         return;
-    }
-    if (json.empty()) {
-        LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON object, got empty file.", langPath);
+    const auto strings = readLocaleFile(regionCode);
+    if (!strings)
         return;
-    }
-    if (!json.is_object()) {
-        LOG_WARNING("Failed to parse JSON for locale file \"{0}\". Expected JSON object, got another type.", langPath);
-        return;
-    }
-
-    glz::generic::object_t jsonObject = json.as<glz::generic::object_t>();
-
-    if (jsonObject.contains(expectedKey)) {
-        const glz::generic& value = jsonObject.at(expectedKey);
-        if (value.is_string()) {
-            m_nativeLanguageNames[locale] = value.get_string();
-            return;
-        }
-    }
-
-    LOG_WARNING("Key \"{0}\" missing or invalid type in \"{1}\".", expectedKey, langPath);
+    const auto name = strings->find(expectedKey);
+    if (name != strings->end() && name->second.is_string())
+        m_nativeLanguageNames[locale] = name->second.get_string();
+    else
+        LOG_WARNING("Key \"{0}\" missing or invalid type in the locale file for {1}.", expectedKey, regionCode);
 }
 
 std::string LocalisationManager::getNativeTongueLocaleName(const Locale locale) const

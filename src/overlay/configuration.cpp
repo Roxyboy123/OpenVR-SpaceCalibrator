@@ -1,4 +1,5 @@
 #include "configuration.h"
+#include "config/configuration_text.h"
 #include "calibration.h"
 #include "log.h"
 #include "platform.h"
@@ -52,11 +53,22 @@ ConfigurationError ConfigurationManager::init()
         return ConfigurationError::SingletonExists;
     }
     s_instance = this;
-    m_configPath = util::getSpaceCalibratorConfigPath().string();
+    m_configPath = util::toUtf8(util::getSpaceCalibratorConfigPath()); // only for the log
 
     // Load config from disk. If it does not exist, create a new config
     ConfigurationError err = loadConfiguration();
-    if (err != ConfigurationError::Ok) {
+    // when it couldn't even be looked at, it may be there and fine, so nothing is written over it now
+    m_keepOldFileOnSave = err == ConfigurationError::Unreadable;
+    if (err != ConfigurationError::Ok && err != ConfigurationError::Unreadable) {
+        if (err == ConfigurationError::JsonCorrupt) {
+            // keep it, as the calibration may still be readable by hand
+            std::error_code error;
+            std::filesystem::path kept = util::getSpaceCalibratorConfigPath();
+            kept += ".unreadable";
+            std::filesystem::rename(util::getSpaceCalibratorConfigPath(), kept, error);
+            if (error)
+                LOG_WARNING("Couldn't keep the unreadable configuration file: {}", error.message());
+        }
         saveConfiguration();
     }
     return err;
@@ -69,7 +81,14 @@ ConfigurationError ConfigurationManager::loadConfiguration()
 
     bool isLegacyConfig = false;
     std::string jsonConfigRaw;
-    if (!std::filesystem::is_regular_file(m_configPath)) {
+    // without the error code, a folder that can't be looked at ends the app here
+    std::error_code statusError;
+    const std::filesystem::file_status status = std::filesystem::status(util::getSpaceCalibratorConfigPath(), statusError);
+    if (status.type() == std::filesystem::file_type::none || status.type() == std::filesystem::file_type::unknown) {
+        LOG_WARNING("Couldn't look at configuration file \"{0}\": {1}. Using default settings, without saving them over it", m_configPath, statusError.message());
+        return ConfigurationError::Unreadable;
+    }
+    if (!std::filesystem::is_regular_file(status)) {
 
 #if OS_WINDOWS
         LOG_WARN("Failed to find config at {}!", m_configPath);
@@ -96,17 +115,17 @@ ConfigurationError ConfigurationManager::loadConfiguration()
 
     // Get data version to decode config correctly
     if (jsonConfigRaw.empty()) {
-        FILE* pFile = fopen(m_configPath.c_str(), "rb");
-        fseek(pFile, 0, SEEK_END);
-        size_t fileSize = ftell(pFile);
-        jsonConfigRaw.resize(fileSize);
-        rewind(pFile);
-        fread(&jsonConfigRaw[0], 1, fileSize, pFile);
-        fclose(pFile);
+        auto content = util::readFile(util::getSpaceCalibratorConfigPath());
+        if (!content) {
+            // it's there and another program holds it, or it isn't ours to read: that doesn't make it damaged
+            LOG_WARNING("Couldn't read configuration file \"{0}\". Using default settings, without saving them over it", m_configPath);
+            return ConfigurationError::Unreadable;
+        }
+        jsonConfigRaw = std::move(*content);
     }
 
     glz::generic json {};
-    glz::error_ctx deserialiseErrorVersion = glz::read<glz::set_json<options>()>(json, std::forward<std::string>(jsonConfigRaw), glz::context {});
+    glz::error_ctx deserialiseErrorVersion = glz::read<glz::set_json<options>()>(json, jsonConfigRaw, glz::context {});
     if (deserialiseErrorVersion.ec != glz::error_code::none) {
         // FUCK
         LOG_WARNING("Failed to parse configuration file \"{0}\". {1}", m_configPath, deserialiseErrorVersion.custom_error_message);
@@ -137,7 +156,7 @@ ConfigurationError ConfigurationManager::loadConfiguration()
     }
 
     if (!hasUpgradedConfig) {
-        glz::error_ctx deserialiseError = glz::read_file_jsonc<options>(m_config, m_configPath, std::string {});
+        glz::error_ctx deserialiseError = glz::read<glz::set_json<options>()>(m_config, jsonConfigRaw, glz::context {});
         if (deserialiseError.ec != glz::error_code::none) {
             // FUCK
             LOG_WARNING("Failed to parse configuration file \"{0}\". {1}", m_configPath, deserialiseError.custom_error_message);
@@ -157,19 +176,29 @@ ConfigurationError ConfigurationManager::loadConfiguration()
 
 ConfigurationError ConfigurationManager::saveConfiguration() const
 {
-    constexpr glz::opts options {
-        .comments = true,
-        .error_on_unknown_keys = false,
-        .prettify = true,
-        .indentation_char = ' ',
-        .indentation_width = 4,
-        .error_on_missing_keys = false,
-        .error_on_const_read = false,
-    };
-    glz::error_ctx serialiseError = glz::write_file_json<options>(m_config, m_configPath.c_str(), std::string {});
-    if (serialiseError.ec != glz::error_code::none) {
-        // FUCK
-        LOG_WARNING("Failed to write configuration file \"{0}\". {1}", m_configPath, serialiseError.custom_error_message);
+    // the file from before is worth more than one that can't be read at the next start
+    std::string content, error;
+    if (!config::toCheckedText(m_config, content, error)) {
+        LOG_ERROR("Not saving the configuration to \"{0}\": it {1}. The file from before is kept", m_configPath, error);
+        return ConfigurationError::SerialiseFail;
+    }
+    if (m_keepOldFileOnSave) {
+        // these settings didn't come from the file, so what's in it is set aside first
+        std::error_code error;
+        std::filesystem::path kept = util::getSpaceCalibratorConfigPath();
+        kept += ".unreadable";
+        std::filesystem::rename(util::getSpaceCalibratorConfigPath(), kept, error);
+        // while it can't be set aside it isn't written over either: it may hold a calibration, these settings started
+        // from nothing
+        std::error_code gone;
+        if (error && std::filesystem::symlink_status(util::getSpaceCalibratorConfigPath(), gone).type() != std::filesystem::file_type::not_found) {
+            LOG_WARNING("Not saving the configuration: the file that couldn't be read at startup, \"{0}\", can't be set aside: {1}", m_configPath, error.message());
+            return ConfigurationError::SerialiseFail;
+        }
+        m_keepOldFileOnSave = false;
+    }
+    if (!util::replaceFile(util::getSpaceCalibratorConfigPath(), content)) {
+        LOG_WARNING("Failed to write configuration file \"{0}\"", m_configPath);
         return ConfigurationError::SerialiseFail;
     }
 
@@ -359,7 +388,6 @@ bool ConfigurationManager::upgradeConfigToLatest(const uint32_t readVersion, glz
             nextConfig.start_minimized = calib.start_minimized;
             nextConfig.stop_stuck_calibrations = calib.stop_stuck_calibrations;
             nextConfig.ignore_boundary_reloads = calib.ignore_boundary_reloads;
-            nextConfig.show_reentry_logger = calib.show_reentry_logger;
             nextConfig.wait_for_late_devices = calib.wait_for_late_devices;
             nextConfig.system_button_opens_menu = calib.system_button_opens_menu;
             nextConfig.desktop_pointer = calib.desktop_pointer;

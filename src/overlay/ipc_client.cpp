@@ -37,7 +37,12 @@ bool IpcClient::Connect()
     });
 
     if (m_hIpc == k_hInvalidIpcHandle) {
-        LOG_IPC_ERROR("Failed to initialise IPC client!");
+        // tried again several times a second for as long as the driver isn't there
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG_IPC_ERROR("Failed to initialise IPC client! (only logged once)");
+        }
         m_connected = false;
         return false;
     }
@@ -99,6 +104,7 @@ bool IpcClient::Connect()
 void IpcClient::Shutdown()
 {
     ipc_client_shutdown(&m_hIpc);
+    m_connected = false;
 }
 
 void IpcClient::SetDeviceTransform(protocol::Command_SetDeviceTransform_t deviceTransform)

@@ -57,7 +57,10 @@ void ServerTrackedDeviceProvider::RunFrame()
 {
     // we query hmd refresh rate for prediction
     vr::PropertyContainerHandle_t hHmdContainer = vr::VRProperties()->TrackedDeviceToPropertyContainer(vr::k_unTrackedDeviceIndex_Hmd);
-    m_fVsyncPredictionTime = 1.0 / vr::VRProperties()->GetFloatProperty(hHmdContainer, vr::Prop_DisplayFrequency_Float);
+    // 0 while there's no headset yet, which would predict poses infinitely far ahead
+    const float displayFrequency = vr::VRProperties()->GetFloatProperty(hHmdContainer, vr::Prop_DisplayFrequency_Float);
+    if (std::isfinite(displayFrequency) && displayFrequency >= 1.0f)
+        m_fVsyncPredictionTime = 1.0 / displayFrequency;
     m_latencyEstimator.set_hmd_refresh_rate(m_fVsyncPredictionTime);
 
     // device state may get desynced so we update it here
@@ -65,8 +68,12 @@ void ServerTrackedDeviceProvider::RunFrame()
     vr::VRServerDriverHost()->GetRawTrackedDevicePoses((float)m_fVsyncPredictionTime, rawPoses, vr::k_unMaxTrackedDeviceCount);
 
     for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-        if (IsPoseValid(m_poses[i]) && !IsPoseValid(rawPoses[i])) {
-            vr::DriverPose_t corrected = m_poses[i];
+        vr::DriverPose_t corrected;
+        {
+            std::lock_guard lock(m_posesMutex);
+            corrected = m_poses[i];
+        }
+        if (IsPoseValid(corrected) && !IsPoseValid(rawPoses[i])) {
             corrected.deviceIsConnected = rawPoses[i].bDeviceIsConnected;
             corrected.poseIsValid = rawPoses[i].bPoseIsValid;
             corrected.result = rawPoses[i].eTrackingResult;
@@ -242,6 +249,7 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
     vr::DriverPose_t& modifiedPose = newPose;
 
     auto& transform = m_transforms[unWhichDevice];
+    m_ipcServer.ReadDeviceTransform(unWhichDevice, transform);
 
     if (transform.hideContinuousTracker()) {
         newPose.vecPosition[0] = -newPose.vecWorldFromDriverTranslation[0];
@@ -251,9 +259,13 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
         HandleQuirks(transform.quirks, modifiedPose);
 
         if (transform.relativeCoordSystem()) {
-            if (IsDeviceIndexValid(transform.unRelativeReferenceOpenvrDeviceId) && IsPoseValid(m_poses[transform.unRelativeReferenceOpenvrDeviceId]) && IsDeviceIndexValid(transform.unRelativeTargetOpenvrDeviceId) && IsPoseValid(m_poses[transform.unRelativeTargetOpenvrDeviceId])) {
-                const vr::DriverPose_t& refPose = m_poses[transform.unRelativeReferenceOpenvrDeviceId];
-                const vr::DriverPose_t& targetPose = m_poses[transform.unRelativeTargetOpenvrDeviceId];
+            vr::DriverPose_t refPose = {}, targetPose = {};
+            if (IsDeviceIndexValid(transform.unRelativeReferenceOpenvrDeviceId) && IsDeviceIndexValid(transform.unRelativeTargetOpenvrDeviceId)) {
+                std::lock_guard lock(m_posesMutex);
+                refPose = m_poses[transform.unRelativeReferenceOpenvrDeviceId];
+                targetPose = m_poses[transform.unRelativeTargetOpenvrDeviceId];
+            }
+            if (IsPoseValid(refPose) && IsPoseValid(targetPose)) {
 
                 // world-space pose of ref device (H')
                 Eigen::Affine3d refWorldNow = getWorldFromDriverPose(refPose, m_fVsyncPredictionTime);
@@ -283,7 +295,10 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
                     .pos = worldCalib.translation(),
                 };
 
-                if (!m_cachedCalibrations[unWhichDevice].hasCalibration) {
+                // one bad pose must not stay in it forever
+                if (!targetCalib.pos.allFinite() || !targetCalib.rot.coeffs().allFinite()) {
+                    // keep the one from before
+                } else if (!m_cachedCalibrations[unWhichDevice].hasCalibration) {
                     m_cachedCalibrations[unWhichDevice] = {
                         .pose = targetCalib,
                         .eDeltaSize = DeltaSize::TINY,
@@ -317,6 +332,7 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
                 transform.scale);
         } else {
             // classic world-space application
+            m_cachedCalibrations[unWhichDevice].hasCalibration = false; // or relative calibration would start from an old one later
             holdBaseStation(modifiedPose);
             applyCalibrationToPose(modifiedPose, transform.rotation, transform.translation, transform.scale);
         }
@@ -326,15 +342,21 @@ bool ServerTrackedDeviceProvider::HandleDevicePoseUpdated(vr::TrackedDeviceIndex
 }
 
 // undoes SteamVR moving its estimate of the base station this pose was measured from, if the overlay asked for that
-void ServerTrackedDeviceProvider::holdBaseStation(vr::DriverPose_t& pose) const
+void ServerTrackedDeviceProvider::holdBaseStation(vr::DriverPose_t& pose)
 {
-    const uint32_t count = std::min(m_stationHold.unCount, ipc::protocol::k_unMaxHeldStations);
+    ipc::protocol::SharedData_StationHold hold;
+    {
+        std::lock_guard lock(m_stationHoldMutex);
+        m_ipcServer.ReadStationHold(m_stationHold);
+        hold = m_stationHold;
+    }
+    const uint32_t count = std::min(hold.unCount, ipc::protocol::k_unMaxHeldStations);
     if (count == 0)
         return;
     station_hold::Frame references[ipc::protocol::k_unMaxHeldStations];
     for (uint32_t i = 0; i < count; i++) {
-        references[i].rot = eigenFromHmdQuat(m_stationHold.stations[i].rotation);
-        references[i].pos = eigenVecFromHmdVec(m_stationHold.stations[i].translation.v);
+        references[i].rot = eigenFromHmdQuat(hold.stations[i].rotation);
+        references[i].pos = eigenVecFromHmdVec(hold.stations[i].translation.v);
     }
     station_hold::holdPose(pose, references, count);
 }

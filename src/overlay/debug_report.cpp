@@ -37,7 +37,7 @@ namespace {
         out << "recordings: how everything moved, if that was recorded. Only the end of long recordings.\n\n";
         out << "Devices:\n";
         for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-            const auto device = VRState::getInstance()->getVrDevice(i);
+            const auto& device = VRState::getInstance()->getVrDevice(i);
             if (device.szModel.empty() && device.szSerial.empty())
                 continue;
             out << i << ": class " << (int)device.eDeviceClass << ", " << device.szTrackingSystemId << ", " << device.szModel << ", " << device.szSerial << (device.bIsConnected ? "" : ", off") << "\n";
@@ -78,7 +78,13 @@ void start()
     sources.configDir = util::getSpaceCalibratorConfigDir();
     sources.logsDir = util::getSpaceCalibratorLogsDir();
     sources.about = describe();
-    sources.home = platform::getEnvVariable(OS_WINDOWS ? "USERPROFILE" : "HOME");
+#if OS_WINDOWS
+    // as UTF-8, like the files it's taken out of. the code page version can't hold every name
+    const wchar_t* home = _wgetenv(L"USERPROFILE");
+    sources.home = home ? util::toUtf8(std::filesystem::path(home)) : std::string {};
+#else
+    sources.home = platform::getEnvVariable("HOME");
+#endif
 
     s_work = std::async(std::launch::async, [sources] {
         platform::setThreadName("DebugReport");

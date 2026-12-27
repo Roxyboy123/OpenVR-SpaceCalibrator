@@ -64,7 +64,7 @@ bool VRState::init()
         auto szError = vr::VR_GetVRInitErrorAsEnglishDescription(m_eVrInitError);
         LOG_OPENVR_CRITICAL("vr::VR_Init failed, got {}", szError);
         platform::showMessageDialog(
-            "An error occured initialising Space Calibrator Nova",
+            "An error occurred initialising Space Calibrator Nova",
             fmt::format("Error initialising SteamVR: {}", szError));
         return false;
     }
@@ -95,12 +95,12 @@ bool VRState::init()
 
     if (error == vr::VROverlayError_KeyInUse) {
         LOG_OPENVR_CRITICAL("Another instance of Space Calibrator is already running");
-        platform::showMessageDialog("An error occured initialising Space Calibrator Nova", "Another instance of Space Calibrator is already running");
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", "Another instance of Space Calibrator is already running");
         return false;
     } else if (error != vr::VROverlayError_None) {
         LOG_OPENVR_CRITICAL("Error creating VR overlay: {}", vr::VROverlay()->GetOverlayErrorNameFromEnum(error));
         platform::showMessageDialog(
-            "An error occured initialising Space Calibrator Nova",
+            "An error occurred initialising Space Calibrator Nova",
             fmt::format("Error creating VR overlay: {}", vr::VROverlay()->GetOverlayErrorNameFromEnum(error)));
         return false;
     }
@@ -109,7 +109,7 @@ bool VRState::init()
     vr::VROverlay()->SetOverlayInputMethod(m_overlayMainHandle, vr::VROverlayInputMethod_Mouse);
     vr::VROverlay()->SetOverlayFlag(m_overlayMainHandle, vr::VROverlayFlags_SendVRDiscreteScrollEvents, true);
 
-    std::string iconPath = fmt::format("{}/icon.png", util::getSpaceCalibratorInstallDir().string());
+    std::string iconPath = util::toUtf8(util::getSpaceCalibratorInstallDir() / "icon.png");
     vr::VROverlay()->SetOverlayFromFile(m_overlayThumbnailHandle, iconPath.c_str());
 
     // @TODO: Non-steam stuff
@@ -117,9 +117,9 @@ bool VRState::init()
     // @TODO: log hmd info
 
     // start base stations on startup if enabled
-    m_bNeedsToPowerOnBaseStations =
-        ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_power_management_enabled &&
-        ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_turn_on_during_startup;
+    const auto& baseStationConfig = ConfigurationManager::getInstance()->getConfiguration()->base_stations;
+    if (baseStationConfig.auto_power_management_enabled && baseStationConfig.auto_turn_on_during_startup)
+        bluetooth::turn_on_base_stations_once_found();
 
     m_bMenuOpen = vr::VROverlay()->IsDashboardVisible();
     m_bIsSteamVrAvailable = true;
@@ -162,6 +162,10 @@ vr::ETrackedPropertyError VRState::getSteamVrPropString(const vr::TrackedDeviceI
 
 bool VRState::updateSteamVRDevice(const vr::TrackedDeviceIndex_t deviceId)
 {
+    // some events are about no device in particular
+    if (deviceId >= vr::k_unMaxTrackedDeviceCount)
+        return true;
+
     bool isConnected = vr::VRSystem()->IsTrackedDeviceConnected(deviceId);
     m_aDevices[deviceId].bIsConnected = isConnected;
 
@@ -192,7 +196,8 @@ bool VRState::updateSteamVRDevice(const vr::TrackedDeviceIndex_t deviceId)
 #if !defined(_DEBUG)
     // if the tracking system should be ignored, ignore it
     for (size_t i = 0; i < std::size(k_IGNORED_TRACKING_SYSTEMS); i++) {
-        if (strncmp(szTrackingSystem.c_str(), k_IGNORED_TRACKING_SYSTEMS[i], szTrackingSystem.size()) == 0) {
+        // one without a name can't be selected either
+        if (szTrackingSystem.empty() || szTrackingSystem == k_IGNORED_TRACKING_SYSTEMS[i]) {
             return true; // this is a don't care
         }
     }
@@ -278,14 +283,24 @@ void VRState::updateVrState()
     if (!m_bIsSteamVrAvailable)
         return;
 
+    // a device whose details SteamVR doesn't have yet is looked at again, but not for every frame: that applied the
+    // calibration and wrote it to the log each time, for as long as that device stayed that way
+    const auto now = std::chrono::steady_clock::now();
+    if (m_bRetryDevices && now >= m_retryDevicesAt) {
+        m_bRetryDevices = false;
+        m_bStateDirty = true;
+    }
+
     if (m_aTrackingSystems.size() == 0 || m_bStateDirty) {
         m_bStateDirty = false;
 
         // fresh poll, go through everything because we're in a fresh state
         for (vr::TrackedDeviceIndex_t id = 0; id < vr::k_unMaxTrackedDeviceCount; ++id) {
             if (vr::VRSystem()->IsTrackedDeviceConnected(id)) {
-                // only clear dirty if we successfully updated ALL devices!
-                m_bStateDirty |= !updateSteamVRDevice(id);
+                if (!updateSteamVRDevice(id)) {
+                    m_bRetryDevices = true;
+                    m_retryDevicesAt = now + std::chrono::seconds(1);
+                }
             } else {
                 m_aDevices[id].bIsConnected = false;
             }
@@ -300,10 +315,6 @@ void VRState::updateVrState()
 
         // an event that matters happened, re-apply calibration for good measure!
         CalibrationManager::getInstance()->apply();
-
-        if (m_bNeedsToPowerOnBaseStations) {
-            m_bNeedsToPowerOnBaseStations = !bluetooth::set_all_base_station_power_state(bluetooth::PowerState_Awake_From_Sleep);
-        }
     }
 
     vr::VREvent_t vrEvent = {};
@@ -514,9 +525,17 @@ void VRState::updateVrState()
             if (vrEvent.trackedDeviceIndex == vr::k_unTrackedDeviceIndex_Hmd)
                 CalibrationManager::getInstance()->onHeadsetPutOn();
             break;
+        case vr::EVREventType::VREvent_Quit:
+            // SteamVR is closing. it ends apps that don't answer, and turning off base stations takes a moment
+            m_bQuitRequested = true;
+            vr::VRSystem()->AcknowledgeQuit_Exiting();
+            [[fallthrough]];
         case vr::EVREventType::VREvent_QuitAcknowledged:
         case vr::EVREventType::VREvent_DriverRequestedQuit:
             // turn off base stations at vr shutdown if enabled
+            if (m_bBaseStationsTurnedOff)
+                break;
+            m_bBaseStationsTurnedOff = true;
             if (ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_power_management_enabled && ConfigurationManager::getInstance()->getConfiguration()->base_stations.auto_turn_off_during_shutdown) {
                 bluetooth::EPowerState_t ePowerState = ConfigurationManager::getInstance()->getConfiguration()->base_stations.off_should_use_standby ? bluetooth::PowerState_Standby : bluetooth::PowerState_Sleep;
                 bluetooth::set_all_base_station_power_state(ePowerState);
@@ -524,7 +543,7 @@ void VRState::updateVrState()
             break;
 
         default:
-            LOG_OPENVR_INFO("Unknown evt with id {}", vrEvent.eventType);
+            LOG_OPENVR_DEBUG("Unknown evt with id {}", vrEvent.eventType);
             break;
         }
     }
@@ -600,13 +619,14 @@ const VRDevice_t VRState::findVrDevice(const std::string& trackingSystem, const 
     return {};
 }
 
-const VRDevice_t VRState::getVrDevice(const size_t index) const
+const VRDevice_t& VRState::getVrDevice(const size_t index) const
 {
-    if (0 <= index && index < vr::k_unMaxTrackedDeviceCount) {
+    if (index < vr::k_unMaxTrackedDeviceCount) {
         return m_aDevices[index];
     }
-    ASSERT(0 <= index && index < vr::k_unMaxTrackedDeviceCount, "Invalid index, out of bounds read!");
-    return {};
+    ASSERT(index < vr::k_unMaxTrackedDeviceCount, "Invalid index, out of bounds read!");
+    static const VRDevice_t s_noDevice;
+    return s_noDevice;
 }
 
 void VRState::identifyDevice(const vr::TrackedDeviceIndex_t deviceId) const
@@ -631,9 +651,9 @@ void VRState::debugListDevices() const
 // @TODO: Proper linux path
 void VRState::tryLoadVrPaths()
 {
-    if (m_openvrPaths.version != 0) {
+    if (m_triedVrPaths)
         return;
-    }
+    m_triedVrPaths = true;
     auto vrPath = platform::getSteamvrVrPathsPath();
 
     constexpr glz::opts options {
@@ -643,30 +663,24 @@ void VRState::tryLoadVrPaths()
         .error_on_const_read = false
     };
 
-    // Get data version to decode config correctly
-    std::string jsonConfigRaw;
-    if (jsonConfigRaw.empty()) {
-        FILE* pFile = fopen(vrPath.string().c_str(), "rb");
-        fseek(pFile, 0, SEEK_END);
-        size_t fileSize = ftell(pFile);
-        jsonConfigRaw.resize(fileSize);
-        rewind(pFile);
-        fread(&jsonConfigRaw[0], 1, fileSize, pFile);
-        fclose(pFile);
-    }
-
-    glz::error_ctx deserialiseErrorVersion = glz::read<glz::set_json<options>()>(m_openvrPaths, std::forward<std::string>(jsonConfigRaw), glz::context {});
-    if (deserialiseErrorVersion.ec != glz::error_code::none) {
-        // FUCK
-        LOG_WARNING("Failed to parse openvrpaths.vrpath file \"{0}\". {1}", vrPath.string(), deserialiseErrorVersion.custom_error_message);
-        m_openvrPaths.version = 0;
+    const auto content = util::readFile(vrPath);
+    if (!content) {
+        LOG_WARNING("Couldn't read \"{0}\"", util::toUtf8(vrPath));
         return;
+    }
+    const glz::error_ctx deserialiseError = glz::read<glz::set_json<options>()>(m_openvrPaths, *content, glz::context {});
+    if (deserialiseError.ec != glz::error_code::none) {
+        // FUCK
+        LOG_WARNING("Failed to parse openvrpaths.vrpath file \"{0}\". {1}", util::toUtf8(vrPath), glz::format_error(deserialiseError, *content));
+        m_openvrPaths = {};
     }
 }
 
 #if OS_WINDOWS
 #define DRIVER_ARCH_DIR "win64"
+#define DRIVER_FILE_NAME "driver_01spacecalibrator.dll"
 #elif OS_LINUX
+#define DRIVER_FILE_NAME "driver_01spacecalibrator.so"
 #if ARCH_X64
 #define DRIVER_ARCH_DIR "linux64"
 #elif ARCH_AARCH64
@@ -678,63 +692,48 @@ void VRState::tryLoadVrPaths()
 #error "Unsupported OS"
 #endif
 
+static bool hasSpaceCalibratorDriver(const std::filesystem::path& driverDir)
+{
+    std::error_code ec;
+    return std::filesystem::is_regular_file(driverDir / "bin" / DRIVER_ARCH_DIR / DRIVER_FILE_NAME, ec);
+}
+
+// the same folder can be written in different ways, such as with other capitals
+static bool isThisInstall(const std::filesystem::path& driverDir)
+{
+    std::error_code ec;
+    return std::filesystem::equivalent(driverDir, platform::getExeDir(), ec);
+}
+
+// Space Calibrator drivers that were copied into SteamVR's own folder
+std::vector<std::filesystem::path> VRState::findDriversInSteamVr() const
+{
+    std::vector<std::filesystem::path> found;
+    for (const std::string& szEntry : m_openvrPaths.runtime) {
+        std::error_code ec;
+        for (std::filesystem::directory_iterator it(util::fromUtf8(szEntry) / "drivers", ec), end; !ec && it != end; it.increment(ec)) {
+            if (hasSpaceCalibratorDriver(it->path()))
+                found.push_back(it->path());
+        }
+    }
+    return found;
+}
+
 bool VRState::isConflictingDriverInstalled()
 {
     tryLoadVrPaths();
-    if (m_openvrPaths.version == 0) {
-        return false;
-    }
-    std::error_code ec;
-    std::filesystem::path exeDir = platform::getExeDir();
-
-    // exeDir should match driverDir via external_drivers under a good install
-
-    // check drivers dir for spacecal entry in steamvr dir
-    for (const std::string& szEntry : m_openvrPaths.runtime) {
-        std::filesystem::path driversDir = std::filesystem::path(szEntry) / "drivers";
-        if (!std::filesystem::exists(driversDir, ec))
-            continue;
-        for (const auto& entry : std::filesystem::directory_iterator(driversDir)) {
-            if (std::filesystem::is_regular_file(entry.path() / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll")) {
-                return true;
-            }
-        }
-    }
-
-    // check external drivers dirs for spacecal entry in steamvr dir
-    for (const std::string& szEntry : m_openvrPaths.external_drivers) {
-        std::filesystem::path driverDir = std::filesystem::path(szEntry);
-        if (!std::filesystem::exists(driverDir, ec))
-            continue;
-        if (std::filesystem::is_regular_file(driverDir / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll", ec)) {
-            return driverDir != exeDir;
-        }
-    }
-
-    return false;
+    if (!findDriversInSteamVr().empty())
+        return true;
+    const auto drivers = m_openvrPaths.external_drivers.value_or(std::vector<std::string> {});
+    return std::any_of(drivers.begin(), drivers.end(), [](const std::string& dir) { return hasSpaceCalibratorDriver(util::fromUtf8(dir)) && !isThisInstall(util::fromUtf8(dir)); });
 }
 
 bool VRState::isSpaceCalibratorDriverAvailable()
 {
     tryLoadVrPaths();
-    if (m_openvrPaths.version == 0) {
-        return false;
-    }
-    std::error_code ec;
-    std::filesystem::path exeDir = platform::getExeDir();
-    // exeDir should match driverDir via external_drivers under a good install
-
-    // check external drivers dirs for spacecal entry in steamvr dir
-    for (const std::string& szEntry : m_openvrPaths.external_drivers) {
-        std::filesystem::path driverDir = std::filesystem::path(szEntry);
-        if (!std::filesystem::exists(driverDir, ec))
-            continue;
-        if (std::filesystem::is_regular_file(driverDir / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll", ec)) {
-            return driverDir == exeDir;
-        }
-    }
-
-    return false;
+    // the folder of this app should be one of SteamVR's external drivers under a good install
+    const auto drivers = m_openvrPaths.external_drivers.value_or(std::vector<std::string> {});
+    return std::any_of(drivers.begin(), drivers.end(), [](const std::string& dir) { return hasSpaceCalibratorDriver(util::fromUtf8(dir)) && isThisInstall(util::fromUtf8(dir)); });
 }
 
 bool VRState::removeConflictingDrivers()
@@ -743,60 +742,24 @@ bool VRState::removeConflictingDrivers()
     if (m_openvrPaths.version == 0) {
         return false;
     }
-    std::error_code ec;
-    std::filesystem::path exeDir = platform::getExeDir();
-    // exeDir should match driverDir via external_drivers under a good install
 
     bool bSuccess = true;
-
-    // check drivers dir for spacecal entry in steamvr dir
-    for (const std::string& szEntry : m_openvrPaths.runtime) {
-        std::filesystem::path driversDir = std::filesystem::path(szEntry) / "drivers";
-        if (!std::filesystem::exists(driversDir, ec))
-            continue;
-        for (const auto& entry : std::filesystem::directory_iterator(driversDir)) {
-            if (std::filesystem::is_regular_file(entry.path() / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll", ec)) {
-
-                for (const auto& dir_entry : std::filesystem::recursive_directory_iterator(entry.path())) {
 #if OS_WINDOWS
-                    // queue the thing for deletion
-                    bSuccess = bSuccess && MoveFileExW(dir_entry.path().wstring().c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT);
-#elif OS_LINUX
-// @TODO: idk???
-#else
-#endif
-                }
-            }
-        }
+    for (const auto& driverDir : findDriversInSteamVr()) {
+        // SteamVR may be using them, so Windows deletes them when it restarts. folders have to be empty by then, so they go last
+        std::vector<std::filesystem::path> paths { driverDir };
+        std::error_code ec;
+        for (std::filesystem::recursive_directory_iterator it(driverDir, ec), end; !ec && it != end; it.increment(ec))
+            paths.push_back(it->path());
+        for (auto it = paths.rbegin(); it != paths.rend(); ++it)
+            bSuccess = MoveFileExW(it->c_str(), NULL, MOVEFILE_DELAY_UNTIL_REBOOT) && bSuccess;
     }
+#endif
 
     // remove entries of spacecal from external_drivers
-    std::erase_if(m_openvrPaths.external_drivers, [exeDir](const std::string& szEntry) {
-        std::error_code ec;
-        std::filesystem::path driverDir(szEntry);
-
-        return (driverDir != exeDir) && // is not this install of spacecal
-            std::filesystem::exists(driverDir, ec) && // folder exists
-            std::filesystem::is_regular_file(driverDir / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll", ec); // is a valid spacecal driver
-    });
-
-    auto vrPath = platform::getSteamvrVrPathsPath().string();
-    constexpr glz::opts options {
-        .comments = false,
-        .error_on_unknown_keys = false,
-        .prettify = true,
-        .indentation_char = ' ',
-        .indentation_width = 4,
-        .error_on_missing_keys = false,
-        .error_on_const_read = false,
-    };
-    glz::error_ctx serialiseError = glz::write_file_json<options>(m_openvrPaths, vrPath.c_str(), std::string {});
-    if (serialiseError.ec != glz::error_code::none) {
-        // FUCK
-        LOG_WARNING("Failed to write openvrpaths file \"{0}\". {1}", vrPath, serialiseError.custom_error_message);
-        return false;
-    }
-    return bSuccess;
+    if (m_openvrPaths.external_drivers)
+        std::erase_if(*m_openvrPaths.external_drivers, [](const std::string& dir) { return hasSpaceCalibratorDriver(util::fromUtf8(dir)) && !isThisInstall(util::fromUtf8(dir)); });
+    return saveVrPaths() && bSuccess;
 }
 
 bool VRState::registerSpaceCalibratorDriver()
@@ -805,44 +768,29 @@ bool VRState::registerSpaceCalibratorDriver()
     if (m_openvrPaths.version == 0) {
         return false;
     }
-    std::error_code ec;
-    std::filesystem::path exeDir = platform::getExeDir();
-
-    // add exeDir to runtime paths IF and ONLY IFF exeDir is NOT already present
-
-    // check external drivers dirs for spacecal entry in steamvr dir
-    bool bDriverIsInstalledAlready = false;
-    for (const std::string& szEntry : m_openvrPaths.external_drivers) {
-        std::filesystem::path driverDir = std::filesystem::path(szEntry);
-        if (!std::filesystem::exists(driverDir, ec))
-            continue;
-        if (std::filesystem::is_regular_file(driverDir / "bin" / DRIVER_ARCH_DIR / "driver_01spacecalibrator.dll", ec)) {
-            bDriverIsInstalledAlready = bDriverIsInstalledAlready || (driverDir == exeDir);
-        }
-    }
-
-    if (bDriverIsInstalledAlready == false) {
-        m_openvrPaths.external_drivers.push_back(exeDir.string());
-
-        auto vrPath = platform::getSteamvrVrPathsPath().string();
-        constexpr glz::opts options {
-            .comments = false,
-            .error_on_unknown_keys = false,
-            .prettify = true,
-            .indentation_char = ' ',
-            .indentation_width = 4,
-            .error_on_missing_keys = false,
-            .error_on_const_read = false,
-        };
-        glz::error_ctx serialiseError = glz::write_file_json<options>(m_openvrPaths, vrPath.c_str(), std::string {});
-        if (serialiseError.ec != glz::error_code::none) {
-            // FUCK
-            LOG_WARNING("Failed to write openvrpaths file \"{0}\". {1}", vrPath, serialiseError.custom_error_message);
-            return false;
-        }
+    if (isSpaceCalibratorDriverAvailable())
         return true;
-    }
+    if (!m_openvrPaths.external_drivers)
+        m_openvrPaths.external_drivers.emplace();
+    m_openvrPaths.external_drivers->push_back(util::toUtf8(platform::getExeDir()));
+    return saveVrPaths();
+}
 
+bool VRState::saveVrPaths() const
+{
+    const auto vrPath = platform::getSteamvrVrPathsPath();
+    constexpr glz::opts options {
+        .prettify = true,
+        .indentation_char = ' ',
+        .indentation_width = 4,
+    };
+    std::string content;
+    const glz::error_ctx serialiseError = glz::write<glz::set_json<options>()>(m_openvrPaths, content);
+    // SteamVR needs this file, so it must never be left half written
+    if (serialiseError.ec != glz::error_code::none || !util::replaceFile(vrPath, content)) {
+        LOG_WARNING("Failed to write openvrpaths file \"{0}\"", util::toUtf8(vrPath));
+        return false;
+    }
     return true;
 }
 

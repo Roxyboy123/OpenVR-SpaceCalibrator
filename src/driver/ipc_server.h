@@ -16,6 +16,8 @@ public:
     void Shutdown();
 
     void UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::DriverPose_t& pose);
+    void ReadDeviceTransform(vr::TrackedDeviceIndex_t unWhichDevice, protocol::Command_SetDeviceTransform_t& transform);
+    void ReadStationHold(protocol::SharedData_StationHold& stationHold);
     void UpdateSystemButton(const protocol::SharedData_SystemButton& systemButton);
 
 private:

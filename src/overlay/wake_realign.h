@@ -17,9 +17,11 @@
 #include <Eigen/Geometry>
 
 #include <deque>
+#include <array>
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace spacecal::wake {
@@ -40,6 +42,8 @@ struct Snapshot {
     std::optional<Eigen::Vector3d> rightHandWithTrackers;
     std::map<std::string, Pose> trackers; // by serial, only the ones that are tracking
     std::vector<Eigen::Vector3d> room; // corners of the room boundary, empty if there is none
+    uint64_t roomMap = 0; // which map of the room the headset is using, 0 if unknown
+    std::optional<Pose> standing; // from the headset's own space to the one with the floor at zero
 };
 
 // p' = turn about the vertical * p + shift
@@ -55,6 +59,14 @@ struct Correction {
 
 // SteamVR can report a boundary whose corners are all in one spot, which says nothing about the room
 [[nodiscard]] bool hasSize(const std::vector<Eigen::Vector3d>& room);
+
+// Where the trackers were worn in an earlier run with the same calibration. By serial, from the head, in the frame the
+// head faces
+struct Worn {
+    double headHeight = 0.0; // while standing
+    std::map<std::string, Eigen::Vector3d> trackers;
+    bool fromNeck = false; // the heights are from the top of the neck while standing straight. older versions saved them from the headset
+};
 
 enum class State {
     Learning, // calibration is trusted
@@ -72,8 +84,12 @@ enum class Event {
     RoomRealigned, // moved them by as much as the room boundary moved
     Realigned, // moved them with a T-pose
     Refined,
-    PoseRealigned, // moved them with a T-pose after a walk-out
-    PoseNotNeeded, // checked with a T-pose after a walk-out, the trackers are fine
+    WalkOutRealigned, // moved them after a walk-out or at startup, back to where they're worn
+    WalkOutFine, // checked after a walk-out or at startup, the trackers are fine
+    PoseRealigned, // moved them because the user held a T-pose
+    PoseNotNeeded, // the user held a T-pose, but they are about right
+    JumpUndone, // the headset found its place again and the room jumped with it, moved them by as much
+    WalkTurnRealigned, // turned them after a few steps showed that they were turned by a lot
 };
 
 class Realigner {
@@ -83,7 +99,12 @@ public:
         bool afterSleep = true;
         bool afterRestart = true;
         bool tPose = true; // when the room boundary can't tell
-        bool tPoseAnyTime = false; // for a while after a walk-out or a sleep
+        bool afterWalkOut = false; // or after the headset was taken off
+        bool checkHeight = false; // the checks after a walk-out and after a restart also compare the height
+        bool rememberWorn = false; // how they're worn, for a check after a restart
+        bool manualPose = false; // when the user holds a T-pose, for a while after the trackers could have come off
+        bool undoJumps = false; // when the headset loses its place while awake
+        bool turnFromWalk = false; // a big turn, from the first few steps after a start or a sleep
     };
     Options options;
 
@@ -92,9 +113,18 @@ public:
     // The app just started with a calibration from an earlier run, made with this room boundary. The headset may have
     // loaded its room map differently since, so treat it like a sleep. There's no T-pose fallback for this one, as the
     // trackers may be worn differently by now.
-    void startFrom(std::vector<Eigen::Vector3d> room);
+    void startFrom(std::vector<Eigen::Vector3d> room, uint64_t roomMap = 0);
+    // How the trackers were worn in the last run, for the calibration it starts with. Call it after startFrom. The room
+    // can come back a few inches off, or not have a boundary at all, so this gets checked once
+    void startWorn(Worn worn);
+    // what to pass to startWorn next time
+    [[nodiscard]] const Worn& worn() const { return m_worn; }
+    // whether that changed since the last call
+    [[nodiscard]] bool takeWornChanged() { return std::exchange(m_wornChanged, false); }
     // the headset went to sleep, or stopped tracking
     void onSleep();
+    // the app just started with a calibration from an earlier run. Call it after startFrom and startWorn
+    void onStart() { m_walkArmed = true; }
     // the headset was put back on, whether or not it slept
     void onHeadsetPutOn() { m_listenAfterWake = true; }
 
@@ -105,7 +135,8 @@ public:
     [[nodiscard]] bool isStartingUp() const { return m_startingUp; }
     // the boundary that goes with the current calibration, to pass to startFrom next time
     [[nodiscard]] const std::vector<Eigen::Vector3d>& room() const { return m_room; }
-    [[nodiscard]] bool hasLearnedEnough() const;
+    [[nodiscard]] uint64_t roomMap() const { return m_roomMap; }
+    [[nodiscard]] bool hasLearnedEnough() const { return learnedEnough(m_model, k_ENOUGH_SAMPLES); }
     // the headset stopped tracking, or the trackers may be off: the room boundary matters right now
     [[nodiscard]] bool needsRoom() const { return m_state == State::Asleep || m_state == State::WaitingForPose || !std::isnan(m_headLostSince); }
     // the last sleep or restart ended with CannotTell
@@ -118,12 +149,26 @@ private:
     struct TrackerModel {
         double samples = 0.0;
         Eigen::Vector3d offset = Eigen::Vector3d::Zero(); // from the head, in the frame the head faces
+        double tall = 0.0; // how far below the head while they stand straight
+        double tallSamples = 0.0;
+        double tallLowest = 0.0;
+        int tallFar = 0; // how many times in a row it was far outside what it has seen
+        std::array<float, 64> tallCounts {};
+        struct TallCount {
+            double tall, samples, lowest;
+            std::array<float, 64> counts;
+        };
+        std::optional<TallCount> tallBefore; // what it had before it started over, for a tracker that comes back
+        void learnTall(double below, double forget);
+        double standing = 0.0; // how high the head is above the floor while this one is as far below it as that
+        double standingSamples = 0.0;
         double varHorizontal = 0.0;
         double varVertical = 0.0;
         double yawCos = 0.0; // which way it faces compared with the head
         double yawSin = 0.0;
     };
     using Model = std::map<std::string, TrackerModel>;
+    static constexpr double k_ENOUGH_SAMPLES = 240.0;
 
     // running sums for fitting trackers to where the model expects them
     struct Fit {
@@ -139,9 +184,13 @@ private:
         double faceSin = 0.0;
     };
 
+    [[nodiscard]] static bool learnedEnough(const Model& model, double samples);
     void learn(const Snapshot& now);
+    // whether `before` is from sitting and `now` from standing. both from the head
+    [[nodiscard]] static bool satBefore(const std::map<std::string, Eigen::Vector3d>& before, const std::map<std::string, Eigen::Vector3d>& now);
     // handsAreOff: the hands are in the trackers' space, so where they are relative to the head says little
     [[nodiscard]] bool isTPose(const Snapshot& s, bool handsAreOff) const;
+    [[nodiscard]] std::optional<Snapshot> poseFrom(const Snapshot& now, bool& handsAreOff) const;
     [[nodiscard]] bool isHeldStill(double seconds) const;
     void addToFit(Fit& fit, const Snapshot& now, double bodyYaw, const Correction& base, const Correction& guess) const;
     [[nodiscard]] std::optional<Correction> solve(const Fit& fit) const;
@@ -149,15 +198,49 @@ private:
     [[nodiscard]] Eigen::Vector3d trackerCenter(const Snapshot& now) const;
     std::optional<Correction> refine(const Snapshot& now);
     // how the room moved over the sleep, if the boundary is still the same shape
-    [[nodiscard]] std::optional<Correction> compareRooms(const std::vector<Eigen::Vector3d>& now) const;
+    [[nodiscard]] std::optional<Correction> compareRooms(const Snapshot& now) const;
     // whether the trackers would be about where this person wears them. nothing if it can't tell right now
     [[nodiscard]] std::optional<bool> looksWorn(const Snapshot& now, const Correction& c) const;
     std::optional<Correction> updateRoom(const Snapshot& now);
-    // a T-pose shortly after a walk-out or a sleep, while the calibration is trusted
-    std::optional<Correction> anyTimePose(const Snapshot& now);
-    [[nodiscard]] std::optional<Snapshot> poseFrom(const Snapshot& now, bool& handsAreOff) const;
-    [[nodiscard]] std::optional<Eigen::Vector3d> anyTimeShift(const Model& model) const;
+    // The headset can come back from a walk-out with its map a few inches off, and nothing says so. So compare the
+    // first 20 seconds of standing with how the trackers were worn before. Same after a restart, with the last run.
+    std::optional<Correction> checkAfterWalkOut(const Snapshot& now);
+    // Averages the trackers that are worn at the same height, like both feet. Then it doesn't matter which one is on
+    // which foot, or how far apart they are. Leaves out heights where one of the known trackers is missing.
+    using Heights = std::map<int, Eigen::Vector3d>;
+    [[nodiscard]] static int levelOf(const Eigen::Vector3d& offset, double headHeight);
+    [[nodiscard]] static Heights byHeight(const std::map<std::string, Eigen::Vector3d>& offsets, const std::map<std::string, Eigen::Vector3d>& values, double headHeight);
+    // the ones of `offsets` that `others` has too
+    [[nodiscard]] static std::map<std::string, Eigen::Vector3d> alsoIn(const std::map<std::string, Eigen::Vector3d>& offsets, const std::map<std::string, Eigen::Vector3d>& others);
+    [[nodiscard]] static std::map<std::string, Eigen::Vector3d> learned(const Model& model, double minSamples, double headHeight);
+    // How high the head is while they stand, going by the lowest of these trackers. Sitting for half an hour or setting
+    // the floor lower for a while must not change what's remembered
+    [[nodiscard]] static std::optional<double> standingHeight(const Model& model, const std::map<std::string, Eigen::Vector3d>& offsets);
+    struct Look {
+        Heights misses; // from the trackers to where they're usually worn
+        Eigen::Quaterniond torso; // however that tracker is mounted
+    };
+    [[nodiscard]] std::optional<Look> lookNow(const Snapshot& now, double yaw, bool armsOut) const;
+    void checkDone(bool moved);
+    // notices the moments after which the trackers can be off
+    void watchForBreaks(const Snapshot& now);
+    std::optional<Correction> checkWorn(const Snapshot& now);
+    // The user sees that something is off, and holds a T-pose
+    std::optional<Correction> manualPose(const Snapshot& now);
+    void updateWorn(const Snapshot& now);
+    void forgetExceptWorn();
+    // no height if that's unclear. heightKnown says whether it is in there, as 0 can also mean that it couldn't tell
+    [[nodiscard]] std::optional<Eigen::Vector3d> agreedShift(bool& heightKnown) const;
+    [[nodiscard]] static bool isOff(const Eigen::Vector3d& shift);
+    // The headset can lose its place for a moment, too short to count as a sleep, and SteamVR then moves the room to
+    // match. The user resetting the floor or the room also moves it, but the headset itself doesn't jump then.
+    std::optional<Correction> undoJump(const Snapshot& now);
     void giveUp();
+    [[nodiscard]] std::optional<Correction> updateChecks(const Snapshot& now);
+    // A room map that the headset hasn't used before comes turned by any angle. How the trackers sit on the body can't
+    // tell by how much, as the head turns on the neck. A few steps can: the head and the trackers cross the room
+    // together, and the two paths only fit one way round. That works however the trackers are worn or carried.
+    std::optional<Correction> turnFromWalk(const Snapshot& now);
     void startRefining(const Snapshot& now, const Eigen::Vector3d& pivot);
 
     State m_state = State::Learning;
@@ -167,10 +250,12 @@ private:
     std::deque<std::pair<double, Model>> m_olderModels; // the last minute before a sleep is the headset being taken off
     double m_lastLearnTime = NAN;
     double m_uprightHeight = 0.0;
+    int m_standingSamples = 0; // after learning from sitting
     double m_lastFloor = NAN; // while the headset is tracking
     double m_floorMoved = 0.0; // over the sleep. changes at other times are the user setting their height
 
     std::vector<Eigen::Vector3d> m_room; // the one the calibration belongs to
+    uint64_t m_roomMap = 0;
     bool m_startingUp = false;
     bool m_gaveUp = false;
     std::optional<Correction> m_roomMove; // seen since m_roomMoveSince
@@ -179,22 +264,56 @@ private:
     int m_roomDisagrees = 0;
     double m_roomUnknownSince = NAN; // only the boundary could tell, but it isn't the one from before
 
+    std::optional<std::pair<double, Eigen::Vector3d>> m_lastHead; // when and where it last tracked
+    double m_headJumpedAt = NAN;
+    std::optional<Pose> m_standing;
+    std::optional<Pose> m_standingBefore; // it moved, and it isn't clear yet why
+    double m_standingMovedAt = NAN;
+
     double m_headLostSince = NAN;
     double m_headBackSince = NAN;
     std::deque<Snapshot> m_recent; // leftHand and rightHand are the ones making the pose
     bool m_recentHandsAreOff = false;
     Fit m_fit;
 
-    // the T-pose after a walk-out
-    double m_lastGlance = NAN;
-    bool m_watching = false; // the arms are out
-    bool m_armsDownNeeded = false; // one try per pose
+    // the check after a walk-out
+    std::vector<Heights> m_misses; // from the trackers to where they're usually worn
+    std::optional<Eigen::Vector3d> m_firstLook; // how far off they were in the last look, if that was too far
+    struct {
+        Eigen::Vector3d inRoom = Eigen::Vector3d::Zero();
+        Eigen::Vector3d fromBody = Eigen::Vector3d::Zero(); // turning with the torso
+        Eigen::Quaterniond torso = Eigen::Quaterniond::Identity(); // in the first one
+        int samples = 0;
+    } m_looked; // sums of how far off they were, since before m_firstLook
+    double m_lastMissTime = -INFINITY;
     int m_trackersSeen = 0;
     double m_trackersGoneSince = NAN;
-    double m_listenUntil = NAN;
+    double m_poseUntil = NAN;
+    bool m_poseUsesWorn = false; // nothing was learned yet when they came off
+    bool m_armsDownNeeded = false;
+    bool m_checkPending = false;
+    bool m_followedRoom = false; // moved the trackers with the boundary since the last check
+    bool m_heightChecked = false; // the verdict of this update compared the height too
+    double m_checkSince = NAN;
     bool m_listenAfterWake = false;
     bool m_keepRoom = false; // the calibration still belongs to the old boundary
     std::optional<std::pair<double, Model>> m_modelBeforeLoss; // what it knew before the trackers were lost
+    Worn m_worn;
+    bool m_wornUnchecked = false; // it's from the last run, and nothing was compared with it yet
+    bool m_wornChanged = false;
+    double m_lastWornTime = NAN;
+
+    // the turn from a few steps
+    struct Step {
+        double time = 0.0;
+        Eigen::Vector3d head = Eigen::Vector3d::Zero();
+        std::optional<double> yaw; // which way the head faces
+        Eigen::Vector3d neck = Eigen::Vector3d::Zero();
+        std::map<std::string, Eigen::Vector3d> trackers;
+    };
+    std::deque<Step> m_steps; // the last few seconds
+    bool m_walkArmed = false; // listen from the next moment the head and the trackers are there
+    double m_walkUntil = NAN;
 
     // refining, relative to the calibration right after the T-pose. turns happen around the pivot
     double m_refineStart = NAN;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "util.h"
 #include "platform.h"
 #include <filesystem>
 #include <inttypes.h>
@@ -50,7 +51,7 @@ namespace renderer {
         virtual vr::Texture_t getVRTexture() = 0;
 
         virtual TextureData_t loadTexture(const std::string& szFilePath) = 0;
-        inline TextureData_t loadTexture(const std::filesystem::path& path) { return loadTexture(path.string()); }
+        inline TextureData_t loadTexture(const std::filesystem::path& path) { return loadTexture(util::toUtf8(path)); }
         virtual void destroyTexture(TextureData_t hTexture) = 0;
     };
 

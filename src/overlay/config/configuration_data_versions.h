@@ -3,6 +3,7 @@
 // clang-format off
 #include "platform.h"
 #include <inttypes.h>
+#include <optional>
 #include <string>
 #include <vector>
 #include <unordered_map>
@@ -197,7 +198,7 @@ namespace spacecal {
                     bool realign_after_sleep = false; // experimental: after the headset sleeps, put the trackers back
                     bool realign_after_restart = false; // experimental: same when SteamVR was restarted
                     bool realign_with_t_pose = false; // experimental: when the room boundary can't tell, use a T-pose
-                    bool realign_any_time_t_pose = false; // experimental: a T-pose held for a few seconds fixes the trackers at any time
+                    bool realign_any_time_t_pose = false; // experimental: checks where the trackers are worn after a walk-out. it needed a T-pose at first, hence the name
                     bool enforce_minimum_rotation_variance = true;
                     uint64_t calibration_speed = 100;
 
@@ -221,7 +222,6 @@ namespace spacecal {
                 bool start_minimized = true;
                 bool stop_stuck_calibrations = true;
                 bool ignore_boundary_reloads = true;
-                bool show_reentry_logger = false; // only the page, it records either way
                 bool wait_for_late_devices = true;
                 bool system_button_opens_menu = false; // experimental: for Index controllers with a Steam Frame
                 bool desktop_pointer = false; // experimental: the same, for pointing at the desktops in the SteamVR menu
@@ -264,6 +264,12 @@ namespace spacecal {
                 using StationReference = Configuration_1::StationReference;
                 using StationLink = Configuration_1::StationLink;
 
+                // where a tracker is usually worn, from the head
+                struct WornTracker {
+                    std::string serial;
+                    double x = 0.0, y = 0.0, z = 0.0; // meters
+                };
+
                 struct Calibration_t {
                     bool is_active = false;
 
@@ -278,10 +284,20 @@ namespace spacecal {
                     bool hold_base_stations = false; // experimental: keep base stations where they were at calibration time
                     std::vector<StationReference> station_references; // where they were
                     std::vector<Point> room_boundary; // corners in the headset's own space when the calibration was right
+                    std::vector<WornTracker> worn_trackers; // with this calibration, to check them after a restart
+                    uint64_t room_map = 0; // the headset's map that the room boundary is from, 0 if unknown
+                    double worn_head_height = 0.0; // meters
+                    bool worn_from_neck = false; // worn_trackers has its heights from the top of the neck. older versions saved them from the headset
                     bool realign_after_sleep = false; // experimental: after the headset sleeps, put the trackers back
                     bool realign_after_restart = false; // experimental: same when SteamVR was restarted
                     bool realign_with_t_pose = false; // experimental: when the room boundary can't tell, use a T-pose
-                    bool realign_any_time_t_pose = false; // experimental: a T-pose held for a few seconds fixes the trackers at any time
+                    bool realign_any_time_t_pose = false; // experimental: checks where the trackers are worn after a walk-out. it needed a T-pose at first, hence the name
+                    bool realign_height = false; // experimental: those checks, and the one after a restart, also compare the height
+                    bool realign_turn_from_walk = false; // experimental: a few steps after a start or a sleep fix trackers that are turned by 12 degrees or more
+                    bool realign_manual_t_pose = false; // experimental: the user can fix them with a T-pose for a while after they could have come off
+                    std::optional<bool> remember_worn_trackers; // experimental: keep worn_trackers and use them. it was part of realign_any_time_t_pose at first, so that decides while this isn't set
+                    bool undo_headset_jumps = false; // experimental: when the headset loses its place for a moment, put the trackers back
+                    bool restart_stuck_trackers = false; // experimental: restart a tracker that comes back below the floor
                     bool enforce_minimum_rotation_variance = true;
                     uint64_t calibration_speed = 100;
 
@@ -306,7 +322,6 @@ namespace spacecal {
                 bool start_minimized = true;
                 bool stop_stuck_calibrations = true;
                 bool ignore_boundary_reloads = true;
-                bool show_reentry_logger = false; // only the page, it records either way
                 bool wait_for_late_devices = true;
                 bool system_button_opens_menu = false; // experimental: for Index controllers with a Steam Frame
                 bool desktop_pointer = false; // experimental: the same, for pointing at the desktops in the SteamVR menu

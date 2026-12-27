@@ -54,7 +54,9 @@ namespace {
         std::vector<fs::path> found;
         std::error_code ec;
         for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-            const std::string name = it->path().filename().string();
+            // not string(), which fails for a name with a character that isn't in the Windows code page
+            const std::u8string u8name = it->path().filename().u8string();
+            const std::string name(u8name.begin(), u8name.end());
             std::error_code typeError;
             // the "latest" log is a copy of the newest one
             if (name.starts_with(start) && name.find("latest") == std::string::npos && it->is_directory(typeError) == folders)
@@ -104,6 +106,7 @@ bool collect(const Sources& sources, const fs::path& out, const uintmax_t maxPos
     for (const auto& recording : newest(sources.logsDir / "reentry", "", true, k_MAX_RECORDINGS)) {
         const fs::path to = out / "recordings" / recording.filename();
         fs::create_directories(to, ec);
+        // jumps.csv is only in older recordings
         for (const char* name : { "session.txt", "events.csv", "jumps.csv", "devices.csv", "boundary.csv" })
             ok &= copy(recording / name, to / name, k_MAX_LOG_BYTES);
 

@@ -6,11 +6,14 @@
 #include "protocol.h"
 #include "station_bump.h"
 #include "station_hold.h"
+#include "stuck_tracker.h"
 #include "wake_realign.h"
 #include "time_series.h"
 #include "vr_core.h"
+#include <atomic>
 #include <deque>
 #include <Eigen/Dense>
+#include <thread>
 
 namespace spacecal {
 
@@ -33,8 +36,6 @@ constexpr double k_TRANSLATION_MIN_MOTION_THRESHOLD = 0.01; // @TODO: fine tune
 constexpr double k_TRANSLATION_MAX_AMPLIFIED_NOISE_FACTOR = 3.0; // @TODO: fine tune
 constexpr size_t k_MIN_DELTA_SAMPLE_COUNT = 200;
 
-constexpr double k_ROTATION_VARIANCE_MIN_TOTAL_ROTATION = 3.0; // sum of squared radians vs noise
-constexpr int k_ROTATION_VARIANCE_SECOND_AXIS_RATIO = 3; // middle eigen value vs total
 constexpr double k_ROTATION_VARIANCE_DUPLICATE_DEGREES = 3.0; // the variance for what are considered duplicates in degrees
 constexpr int k_ROTATION_VARIANCE_MAX_DUPLICATES = 5; // maximum amount of duplicates for rotational variance
 
@@ -259,10 +260,20 @@ public:
     bool realignAfterSleep = false; // if set to true, puts the trackers back after the headset slept
     bool realignAfterRestart = false; // if set to true, does the same when SteamVR was restarted
     bool realignWithTPose = false; // if set to true, a T-pose can do it when the room boundary can't
-    bool realignAnyTimeTPose = false; // if set to true, a T-pose held for a few seconds fixes them shortly after a walk-out or a sleep
+    bool realignManualTPose = false; // if set to true, the user can fix them with a T-pose for a while after they could have come off
+    bool rememberWornTrackers = false; // if set to true, remembers where they're worn and checks that once after a restart
+    bool realignHeight = false; // if set to true, the checks of where they're worn also fix the height
+    bool realignTurnFromWalk = false; // if set to true, a few steps after a start or a sleep fix trackers that are turned by a lot
+    bool realignAnyTimeTPose = false; // if set to true, checks where they're worn after a walk-out and moves them back. named after the T-pose it needed at first
+    bool undoHeadsetJumps = false; // if set to true, puts the trackers back when the headset loses its place for a moment and the room jumps
+    bool restartStuckTrackers = false; // if set to true, restarts a tracker that came back below the floor after it was out of sight
     wake::Realigner realigner;
+    stuck_tracker::Watcher stuckTrackers;
+    stuck_tracker::Event stuckTrackerEvent = stuck_tracker::Event::None; // from the last realignTick
+    // any of the fixes that move the trackers back by themselves is on
+    [[nodiscard]] bool movesTrackersBack() const { return realignAfterSleep || realignAfterRestart || realignAnyTimeTPose || realignManualTPose || rememberWornTrackers || undoHeadsetJumps || realignTurnFromWalk; }
     [[nodiscard]] bool canRealign() const;
-    void realignTick(double currentTime, double floor, const std::vector<Eigen::Vector3d>& room);
+    void realignTick(double currentTime, const wake::Pose& standing, const std::vector<Eigen::Vector3d>& room, uint64_t roomMap);
     bool holdBaseStations = false; // if set to true, trackers use stationReferences instead of SteamVR's live estimate of where the base stations are
     std::vector<StationReference> stationReferences; // the base station poses the current calibration was computed against. empty if it was made with holdBaseStations off
     bool stationMoved = false; // a base station was bumped or moved since this calibration was made, so it should be calibrated again. only a warning, nothing changes
@@ -292,6 +303,32 @@ public:
 
     CalibrationErrorMetrics errorMetrics = {};
 
+    // The calibration maths. None of it uses anything else in here, so it's static and can be tested without SteamVR.
+    // It's in calibration_solve.cpp
+
+    // a delta sample, used for calibration internal maths
+    struct DeltaSample_t {
+        bool valid = false;
+        Eigen::Vector3d reference;
+        Eigen::Vector3d target;
+    };
+
+    static inline Eigen::Vector3d axisFromRotationMatrix3(const Eigen::Matrix3d& rot)
+    {
+        Eigen::AngleAxisd angle_axis(rot);
+        return angle_axis.axis() * angle_axis.angle();
+    }
+
+    static inline double angleFromRotationMatrix3(const Eigen::Matrix3d& rot)
+    {
+        double trace_val = (rot.trace() - 1.0) / 2.0;
+        return acos(std::clamp(trace_val, -1.0, 1.0));
+    }
+
+    static DeltaSample_t deltaRotationSamples(const Sample_t& s1, const Sample_t& s2);
+    static Eigen::Quaterniond calibrateRotation(const std::vector<Sample_t>& samples, CalibrationError& eCalibrationError);
+    static Eigen::Vector3d calibrateTranslation(const std::vector<Sample_t>& samples, const Eigen::Quaterniond& calibratedRotation, CalibrationError& eCalibrationError);
+
 private:
     Sample_t collectSample(double currentTime) const;
     bool isDeviceTracking(const CalibrationDevice& device) const;
@@ -301,29 +338,6 @@ private:
     inline size_t getSampleCount() const { return (size_t)calibrationSpeed; }
     [[nodiscard]] inline size_t getMaxSampleHistorySize() const { return (size_t)calibrationSpeed * 5; }
 
-    // a delta sample, used for calibration internal maths
-    struct DeltaSample_t {
-        bool valid = false;
-        Eigen::Vector3d reference;
-        Eigen::Vector3d target;
-    };
-
-    // math funcs
-    inline Eigen::Vector3d axisFromRotationMatrix3(const Eigen::Matrix3d& rot)
-    {
-        Eigen::AngleAxisd angle_axis(rot);
-        return angle_axis.axis() * angle_axis.angle();
-    }
-
-    inline double angleFromRotationMatrix3(const Eigen::Matrix3d& rot)
-    {
-        double trace_val = (rot.trace() - 1.0) / 2.0;
-        return acos(std::clamp(trace_val, -1.0, 1.0));
-    }
-
-    DeltaSample_t deltaRotationSamples(const Sample_t& s1, const Sample_t& s2);
-    Eigen::Quaterniond calibrateRotation(const std::vector<Sample_t>& samples, CalibrationError& eCalibrationError);
-    Eigen::Vector3d calibrateTranslation(const std::vector<Sample_t>& samples, const Eigen::Quaterniond& calibratedRotation, CalibrationError& eCalibrationError);
     bool makeCalibrationLocal(Eigen::Quaterniond& rotation, Eigen::Vector3d& translation);
     CalibrationError computeCalibrationOneshot(double currentTime, bool bForceCalibration); // computes instantaneous calibration
 
@@ -334,14 +348,13 @@ private:
     bool validateCalibration(const Eigen::Quaterniond& rotation, const Eigen::Vector3d& translation, double& rmsError, Eigen::Vector3d& posOffset, bool isRelative);
     void updateLiveMetrics(double currentTime);
 
-    bool checkAndUpdateWorldFromDriver(const CalibrationDevice& device, Eigen::Quaterniond& lastRot, Eigen::Vector3d& lastTrans, Eigen::AffineCompact3d& outDelta) const;
+    bool checkAndUpdateWorldFromDriver(const CalibrationDevice& device, Eigen::Quaterniond& lastRot, Eigen::Vector3d& lastTrans, std::string& lastStation, Eigen::AffineCompact3d& outDelta) const;
     bool checkWorldFromDriverJump();
 
     // we collect a series of **VALID** calibrations' worth of samples to improve RMS error accuracy
     void trackCollectedSamplesForErrorTracking();
     bool detectCorrelatingDevices(double currentTime);
 
-    bool hasEnoughRotationVariance() const;
     bool isSampleVariedEnough(const Sample_t& newSample);
 
 private:
@@ -387,6 +400,8 @@ private:
     Eigen::Quaterniond m_lastTargetWorldFromDriverRot = Eigen::Quaterniond::Identity();
     Eigen::Vector3d m_lastRefWorldFromDriverTrans = Eigen::Vector3d::Constant(NAN);
     Eigen::Vector3d m_lastTargetWorldFromDriverTrans = Eigen::Vector3d::Constant(NAN);
+    std::string m_lastRefStation; // the base station it was measured from, if that's known
+    std::string m_lastTargetStation;
 
 public: // @HACK: i just want something in the ui for now
     std::vector<Sample_t> m_samples;
@@ -458,12 +473,21 @@ private:
     double m_lastStationLinkTime = 0.0;
     double m_lastStationLinkSaveTime = 0.0;
     double m_realignBuzzUntil = 0.0;
+
+    enum class RestartState { Idle, Running, Worked, Failed };
+    void restartTracker(const std::string& serial); // makes SteamVR work out from scratch where it is, takes about 12 seconds
+    void noteRestart(const std::string& what) const; // in the log and the recording
+    std::atomic<RestartState> m_restartState = RestartState::Idle;
+    std::string m_restartingSerial;
+    std::jthread m_restartThread; // after what it uses, so it's stopped first
     station_bump::Detector m_stationMoveDetector;
     Eigen::Quaterniond m_stationMoveRotation = Eigen::Quaterniond::Identity(); // the calibration it was watching with
     Eigen::Vector3d m_stationMoveTranslation = Eigen::Vector3d::Zero();
     bool m_flashWindow = false;
     std::vector<Eigen::Vector3d> m_room; // corners of the room boundary in the headset's own space
+    uint64_t m_roomMap = 0;
     double m_lastRoomTime = -1e9;
+    Pose_t m_lastStanding { Eigen::AffineCompact3d::Identity() };
 
     static CalibrationManager* s_instance;
     friend class ::ipc::IpcClient;

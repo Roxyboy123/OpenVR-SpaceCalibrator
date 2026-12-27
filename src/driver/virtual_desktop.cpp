@@ -30,9 +30,8 @@ std::string getVirtualDesktopInstallPath()
     DWORD size = 0;
     auto result = RegGetValueA(HKEY_LOCAL_MACHINE, RegistryKey, "Path", RRF_RT_REG_SZ, 0, 0, &size);
     if (result != ERROR_SUCCESS) {
-        char* message;
-        FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER, 0, result, LANG_USER_DEFAULT, (LPSTR)&message, 0, NULL);
-        LOG_ERROR("{}", message);
+        // not an error: most people don't have Virtual Desktop
+        LOG_HOOKING_INFO("Virtual Desktop isn't installed (registry: {})", (long)result);
         return "";
     }
 
@@ -41,9 +40,7 @@ std::string getVirtualDesktopInstallPath()
 
     result = RegGetValueA(HKEY_LOCAL_MACHINE, RegistryKey, "Path", RRF_RT_REG_SZ, 0, &str[0], &size);
     if (result != ERROR_SUCCESS) {
-        char* message;
-        FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_ALLOCATE_BUFFER, 0, result, LANG_USER_DEFAULT, (LPSTR)&message, 0, NULL);
-        LOG_ERROR("{}", result);
+        LOG_HOOKING_INFO("Couldn't read where Virtual Desktop is installed (registry: {})", (long)result);
         return "";
     }
 
@@ -77,6 +74,7 @@ bool initVD()
         ovr_GetBool = (ovr_GetBool_t)GetProcAddress(g_hModuleDriverOculus, "ovr_GetBool");
 
         if (ovr_GetInt && ovr_GetBool) {
+            LOG_HOOKING_INFO("Successfully hooked into VirtualDesktop.LibOVRRT64_1.dll! Virtual Desktop specific behaviour is available for this session.");
             return true;
         } else {
             LOG_HOOKING_WARN("Couldn't hook into VirtualDesktop.LibOVRRT64_1.dll; cannot communicate with VirtualDesktop if it's being used.");
@@ -84,7 +82,6 @@ bool initVD()
     } else {
         LOG_HOOKING_WARN("Couldn't hook into VirtualDesktop.LibOVRRT64_1.dll; cannot communicate with VirtualDesktop if it's being used.");
     }
-    LOG_HOOKING_INFO("Successfully hooked into VirtualDesktop.LibOVRRT64_1.dll! Virtual Desktop specific behaviour is available for this session.");
     return false;
 }
 

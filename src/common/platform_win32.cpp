@@ -1,3 +1,4 @@
+#include "util.h"
 #include "platform.h"
 
 #if OS_WINDOWS
@@ -129,7 +130,7 @@ std::filesystem::path compressFolder(const std::filesystem::path& parent, const 
     STARTUPINFOW startup = { .cb = sizeof(STARTUPINFOW) };
     PROCESS_INFORMATION process = {};
     if (!CreateProcessW(tar.c_str(), command.data(), NULL, NULL, FALSE, CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS, NULL, parent.c_str(), &startup, &process)) {
-        LOG_ERROR("Couldn't start {}, error {}", tar.string(), GetLastError());
+        LOG_ERROR("Couldn't start {}, error {}", util::toUtf8(tar), GetLastError());
         return {};
     }
     DWORD exitCode = 1;
@@ -140,6 +141,80 @@ std::filesystem::path compressFolder(const std::filesystem::path& parent, const 
     CloseHandle(process.hThread);
     CloseHandle(process.hProcess);
     return exitCode == 0 ? archive : std::filesystem::path {};
+}
+
+bool openLighthouseConsole(const std::filesystem::path& steamvr, const std::string& receiver, std::stop_token stop)
+{
+    const std::filesystem::path tool = steamvr / "tools" / "lighthouse" / "bin" / "win64" / "lighthouse_console.exe";
+    std::error_code ec;
+    if (!std::filesystem::exists(tool, ec)) {
+        LOG_ERROR("Couldn't find {}", util::toUtf8(tool));
+        return false;
+    }
+
+    SECURITY_ATTRIBUTES inherit = { sizeof(SECURITY_ATTRIBUTES), NULL, TRUE };
+    HANDLE inRead = NULL, inWrite = NULL, outRead = NULL, outWrite = NULL;
+    // it prints about 1 KB, so with this much room it never has to wait for someone to read it
+    if (!CreatePipe(&inRead, &inWrite, &inherit, 0) || !CreatePipe(&outRead, &outWrite, &inherit, 256 * 1024)) {
+        LOG_ERROR("Couldn't make a pipe, error {}", GetLastError());
+        if (inRead) {
+            CloseHandle(inRead);
+            CloseHandle(inWrite);
+        }
+        return false;
+    }
+    SetHandleInformation(inWrite, HANDLE_FLAG_INHERIT, 0);
+    SetHandleInformation(outRead, HANDLE_FLAG_INHERIT, 0);
+
+    // so it can't stay open and hold on to the receiver if this app is closed or crashes
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits = {};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    bool ok = job && SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits));
+
+    STARTUPINFOW startup = { .cb = sizeof(STARTUPINFOW) };
+    startup.dwFlags = STARTF_USESTDHANDLES;
+    startup.hStdInput = inRead;
+    startup.hStdOutput = startup.hStdError = outWrite;
+    PROCESS_INFORMATION process = {};
+    std::wstring command = L"lighthouse_console.exe /serial " + std::wstring(receiver.begin(), receiver.end());
+    ok = ok && CreateProcessW(tool.c_str(), command.data(), NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, std::filesystem::temp_directory_path(ec).c_str(), &startup, &process);
+    if (!ok)
+        LOG_ERROR("Couldn't start {}, error {}", util::toUtf8(tool), GetLastError());
+    CloseHandle(inRead);
+    CloseHandle(outWrite);
+
+    std::string output;
+    if (ok) {
+        if (AssignProcessToJobObject(job, process.hProcess)) {
+            ResumeThread(process.hThread);
+            for (int i = 0; i < 40 && !stop.stop_requested(); i++) {
+                if (WaitForSingleObject(process.hProcess, 100) == WAIT_OBJECT_0)
+                    break;
+            }
+            DWORD count = 0;
+            WriteFile(inWrite, "quit\r\n", 6, &count, NULL);
+            ok = WaitForSingleObject(process.hProcess, 5000) == WAIT_OBJECT_0;
+            DWORD available = 0;
+            if (PeekNamedPipe(outRead, NULL, 0, NULL, &available, NULL) && available > 0) {
+                output.resize(available);
+                if (!ReadFile(outRead, output.data(), available, &count, NULL))
+                    count = 0;
+                output.resize(count);
+            }
+        } else {
+            ok = false;
+        }
+        if (!ok)
+            TerminateProcess(process.hProcess, 1);
+        CloseHandle(process.hThread);
+        CloseHandle(process.hProcess);
+    }
+    CloseHandle(inWrite);
+    CloseHandle(outRead);
+    if (job)
+        CloseHandle(job);
+    return ok && output.find("Connected to receiver " + receiver) != std::string::npos;
 }
 
 void showFileInFileBrowser(const std::filesystem::path& file)

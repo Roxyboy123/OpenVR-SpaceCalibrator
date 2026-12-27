@@ -57,7 +57,8 @@ namespace bluetooth {
     bool set_base_station_power_state(size_t index, EPowerState_t state);
 
     bool set_all_base_station_power_state(EPowerState_t state);
-    bool auto_assign_base_station_channels();
+    void turn_on_base_stations_once_found(); // the ones that are already found, and any others found in the next few minutes
+    void auto_assign_base_station_channels();
     bool do_base_station_channels_collide();
 } // bluetooth
 } // spacecal

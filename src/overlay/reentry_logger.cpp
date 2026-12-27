@@ -2,10 +2,7 @@
 
 #include "calibration.h"
 #include "constants.h"
-#include "imgui.h"
-#include "imgui_extensions.h"
 #include "log.h"
-#include "platform.h"
 #include "recording_cleanup.h"
 #include "util.h"
 #include "vr_core.h"
@@ -28,7 +25,6 @@ namespace {
     constexpr double k_WORLD_FROM_DRIVER_JUMP_METERS = 0.005;
     constexpr double k_WORLD_FROM_DRIVER_JUMP_RAD = 1.0 * 3.14159265358979323846 / 180.0;
     constexpr double k_STANDING_ZERO_JUMP_METERS = 0.001;
-    constexpr size_t k_MAX_RECENT_EVENTS = 40;
     constexpr std::time_t k_CLEAR_AFTER_OFF_SEC = 2 * 24 * 60 * 60; // time to change your mind, or to report a problem
     constexpr double k_CALIBRATION_CHECK_INTERVAL_SEC = 1.0;
     constexpr long k_MAX_RECORDING_BYTES = 1000L * 1024 * 1024; // about 18 hours at 15 samples a second. below k_MAX_PREVIOUS_BYTES, or it wouldn't be kept
@@ -232,7 +228,7 @@ void ReentryLogger::clearAfterTurningOff()
         return;
     // not the ones started by hand since then
     for (const auto& dir : findRecordingsBefore(logsRoot(), settings.offSince, settings.keepBefore)) {
-        LOG_INFO("Re-entry logger: recording is off, deleting {}", dir.filename().string());
+        LOG_INFO("Re-entry logger: recording is off, deleting {}", util::toUtf8(dir.filename()));
         deleteRecording(dir);
     }
 }
@@ -241,7 +237,7 @@ void ReentryLogger::saveSettings() const
 {
     std::ofstream out(settingsPath(), std::ios::trunc);
     if (!out) {
-        LOG_WARN("Re-entry logger: couldn't write settings to {}", settingsPath().string());
+        LOG_WARN("Re-entry logger: couldn't write settings to {}", util::toUtf8(settingsPath()));
         return;
     }
     out << "auto_start=" << (settings.autoStart ? 1 : 0) << "\n";
@@ -268,18 +264,17 @@ void ReentryLogger::startRecording(double currentTime)
     std::error_code ec;
     std::filesystem::create_directories(m_sessionDir, ec);
     if (ec) {
-        LOG_ERROR("Re-entry logger: couldn't create {}: {}", m_sessionDir.string(), ec.message());
+        LOG_ERROR("Re-entry logger: couldn't create {}: {}", util::toUtf8(m_sessionDir), ec.message());
         return;
     }
 
-    auto open = [&](const char* name) { return std::fopen((m_sessionDir / name).string().c_str(), "wb"); };
+    auto open = [&](const char* name) { return util::openFile(m_sessionDir / name, "wb"); };
     m_poses = open("poses.csv");
     m_events = open("events.csv");
-    m_jumps = open("jumps.csv");
     m_devices = open("devices.csv");
     m_boundary = open("boundary.csv");
-    if (!m_poses || !m_events || !m_jumps || !m_devices || !m_boundary) {
-        LOG_ERROR("Re-entry logger: couldn't open log files in {}", m_sessionDir.string());
+    if (!m_poses || !m_events || !m_devices || !m_boundary) {
+        LOG_ERROR("Re-entry logger: couldn't open log files in {}", util::toUtf8(m_sessionDir));
         stopRecording();
         return;
     }
@@ -290,10 +285,6 @@ void ReentryLogger::startRecording(double currentTime)
         "raw_px,raw_py,raw_pz,raw_qw,raw_qx,raw_qy,raw_qz,"
         "wfd_px,wfd_py,wfd_pz,wfd_qw,wfd_qx,wfd_qy,wfd_qz\n");
     std::fprintf(m_events, "t,wall,type,dev,detail\n");
-    std::fprintf(m_jumps,
-        "t,wall,dev,role,lost_at,regained_at,absence_s,timed_out,calibration_changed,"
-        "calm_dx_m,calm_dy_m,calm_dz_m,calm_horizontal_m,world_dx_m,world_dz_m,calm_dyaw_deg,walk_dyaw_deg,"
-        "calm_before_age_s,calm_after_delay_s,walk_before_age_s,walk_after_delay_s,walk_before_rms_m,walk_after_rms_m\n");
     std::fprintf(m_boundary, "t,wall,universe,m00,m01,m02,m03,m10,m11,m12,m13,m20,m21,m22,m23,corners,x0,y0,z0\n");
     std::fprintf(m_devices, "t,dev,role,class,tracking_system,model,serial,controller_type,connected\n");
 
@@ -308,7 +299,7 @@ void ReentryLogger::startRecording(double currentTime)
         info << "sample_rate_hz: " << sampleRate() << "\n";
         info << "min_absence_sec: " << settings.minAbsenceSec << "\n";
         info << "t columns are seconds since this session started.\n";
-        info << "Positions are metres in the SteamVR standing universe (y up, -z forward). See docs/REENTRY_LOGGER.md.\n";
+        info << "Positions are metres in the SteamVR standing universe (y up, -z forward). See docs/RECORDINGS.md.\n";
     }
 
     m_recording = true;
@@ -321,9 +312,8 @@ void ReentryLogger::startRecording(double currentTime)
     m_lastDeviceRefresh = -1e9;
     for (auto& d : m_devicesInfo)
         d = DeviceInfo {};
-    m_analyzers.clear();
-    m_headMax = 0.0;
-    m_presenceSeen = false;
+    for (auto& tracker : m_trackers)
+        tracker = {};
     m_lastActivity = vr::k_EDeviceActivityLevel_Unknown;
     m_headTracking = false;
     m_posesHidden = false;
@@ -334,17 +324,15 @@ void ReentryLogger::startRecording(double currentTime)
     m_lastCalibrationCheck = -1e9;
     for (auto& w : m_worldFromDriver)
         w.known = false;
-    m_analysisSettings = AnalysisSettings {};
-    m_analysisSettings.minAbsenceSec = settings.minAbsenceSec;
 
-    LOG_INFO("Re-entry logger: recording to {}", m_sessionDir.string());
-    logEvent(0.0, "recording_started", -1, m_sessionDir.filename().string());
+    LOG_INFO("Re-entry logger: recording to {}", util::toUtf8(m_sessionDir));
+    logEvent(0.0, "recording_started", -1, util::toUtf8(m_sessionDir.filename()));
 
     // without keepBefore it isn't known which ones are safe to delete
     if ((settings.deleteOld || settings.maxRecordings > 0) && !settings.keepBefore.empty()) {
-        const std::string current = m_sessionDir.filename().string();
+        const std::string current = util::toUtf8(m_sessionDir.filename());
         for (const auto& dir : settings.deleteOld ? findOldRecordings(logsRoot(), current, settings.keepBefore) : findRecordingsBeyond(logsRoot(), current, settings.keepBefore, (size_t)settings.maxRecordings)) {
-            LOG_INFO("Re-entry logger: deleting old recording {}", dir.filename().string());
+            LOG_INFO("Re-entry logger: deleting old recording {}", util::toUtf8(dir.filename()));
             deleteRecording(dir);
         }
     }
@@ -355,7 +343,7 @@ void ReentryLogger::stopRecording()
     if (m_recording && m_events) {
         logEvent(std::max(m_lastSample, 0.0), "recording_stopped", -1, "");
     }
-    for (FILE** f : { &m_poses, &m_events, &m_jumps, &m_devices, &m_boundary }) {
+    for (FILE** f : { &m_poses, &m_events, &m_devices, &m_boundary }) {
         if (*f) {
             std::fclose(*f);
             *f = nullptr;
@@ -384,17 +372,8 @@ void ReentryLogger::noteEvent(const std::string& type, const std::string& detail
 
 void ReentryLogger::logEvent(double t, const std::string& type, int device, const std::string& detail)
 {
-    if (m_events) {
+    if (m_events)
         std::fprintf(m_events, "%.4f,%s,%s,%s,%s\n", t, wallClock().c_str(), type.c_str(), device >= 0 ? std::to_string(device).c_str() : "", csvSafe(detail).c_str());
-    }
-    std::string text = wallClock() + "  " + type;
-    if (device >= 0)
-        text += " [" + roleLabel((vr::TrackedDeviceIndex_t)device) + "]";
-    if (!detail.empty())
-        text += "  " + detail;
-    m_recentEvents.push_back({ t, text });
-    while (m_recentEvents.size() > k_MAX_RECENT_EVENTS)
-        m_recentEvents.pop_front();
 }
 
 std::string ReentryLogger::roleLabel(vr::TrackedDeviceIndex_t index) const
@@ -406,7 +385,7 @@ std::string ReentryLogger::roleLabel(vr::TrackedDeviceIndex_t index) const
     case vr::TrackedDeviceClass_HMD:
         return "hmd";
     case vr::TrackedDeviceClass_Controller: {
-        const auto role = VRState::getInstance()->getVrDevice(index).eControllerRole;
+        const auto& role = VRState::getInstance()->getVrDevice(index).eControllerRole;
         if (role == vr::TrackedControllerRole_LeftHand)
             return "left_hand";
         if (role == vr::TrackedControllerRole_RightHand)
@@ -432,7 +411,7 @@ std::string ReentryLogger::roleLabel(vr::TrackedDeviceIndex_t index) const
 void ReentryLogger::refreshDevices(double t)
 {
     for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
-        const VRDevice_t dev = VRState::getInstance()->getVrDevice(i);
+        const auto& dev = VRState::getInstance()->getVrDevice(i);
         DeviceInfo info;
         info.connected = dev.bIsConnected;
         info.deviceClass = dev.eDeviceClass;
@@ -452,9 +431,9 @@ void ReentryLogger::refreshDevices(double t)
         if (!changed)
             continue;
 
-        // a different physical device took this index: start its analysis from scratch
+        // a different physical device took this index
         if (old.serial != info.serial) {
-            m_analyzers.erase(i);
+            m_trackers[i] = {};
             m_worldFromDriver[i].known = false;
         }
         old = info;
@@ -492,7 +471,6 @@ void ReentryLogger::checkCalibrationChange(double t)
     m_lastCalibrationCheck = t;
     auto* mgr = CalibrationManager::getInstance();
     std::ostringstream key;
-    std::ostringstream transforms;
     bool anyContinuous = false;
     for (size_t i = 0; i < mgr->getCalibrationCount(); i++) {
         const auto& c = mgr->getCalibration(i);
@@ -503,9 +481,6 @@ void ReentryLogger::checkCalibrationChange(double t)
         key << buf;
         // turning the hold on or off moves the trackers just like a new calibration would
         key << "hold_stations=" << (c.isStationHoldActive() ? c.stationReferences.size() : 0) << "; ";
-        transforms << c.isStationHoldActive() << " ";
-        std::snprintf(buf, sizeof(buf), "%.4f %.4f %.4f %.3f %.3f %.3f %.5f; ", c.calibratedTranslation.x(), c.calibratedTranslation.y(), c.calibratedTranslation.z(), euler[0], euler[1], euler[2], c.calibratedScale);
-        transforms << buf;
         anyContinuous |= c.isActive && c.isContinuousCalibration();
     }
     const std::string k = key.str();
@@ -513,11 +488,6 @@ void ReentryLogger::checkCalibrationChange(double t)
         return;
     const bool first = m_lastCalibrationKey.empty();
     m_lastCalibrationKey = k;
-    // Space Calibrator marks a calibration inactive whenever its tracker goes out of range, but the driver
-    // keeps applying it. Only a change of the transform itself makes before and after incomparable.
-    if (!first && transforms.str() != m_lastCalibrationTransforms)
-        m_calibrationEpoch++;
-    m_lastCalibrationTransforms = transforms.str();
     logEvent(t, first ? "calibration_at_start" : "calibration_changed", -1, k + (anyContinuous ? " WARNING continuous calibration is on" : ""));
 }
 
@@ -624,88 +594,51 @@ void ReentryLogger::writePoseRows(double t, const vr::TrackedDevicePose_t* final
     }
 }
 
-void ReentryLogger::runAnalysis(double t, const vr::TrackedDevicePose_t* finalPoses)
+void ReentryLogger::checkTracking(double t, const vr::TrackedDevicePose_t* finalPoses)
 {
-    // headset presence (proximity sensor). If the headset never reports a user, we can't use it, so treat it as worn.
+    // headset presence (proximity sensor)
     const vr::EDeviceActivityLevel activity = vr::VRSystem()->GetTrackedDeviceActivityLevel(vr::k_unTrackedDeviceIndex_Hmd);
     if (activity != m_lastActivity) {
         logEvent(t, "headset_activity", (int)vr::k_unTrackedDeviceIndex_Hmd, activityName(activity));
         m_lastActivity = activity;
     }
-    if (activity == vr::k_EDeviceActivityLevel_UserInteraction)
-        m_presenceSeen = true;
-    const bool present = !m_presenceSeen || activity == vr::k_EDeviceActivityLevel_UserInteraction;
 
-    const vr::TrackedDevicePose_t& hp = finalPoses[vr::k_unTrackedDeviceIndex_Hmd];
-    const bool headTracking = isFinalPoseTracking(hp);
+    const bool headTracking = isFinalPoseTracking(finalPoses[vr::k_unTrackedDeviceIndex_Hmd]);
     if (headTracking != m_headTracking) {
         logEvent(t, headTracking ? "headset_tracking_regained" : "headset_tracking_lost", (int)vr::k_unTrackedDeviceIndex_Hmd, "");
         m_headTracking = headTracking;
     }
 
-    HeadSample head;
-    head.t = t;
-    head.valid = headTracking && present;
-    head.pos = posFromMatrix(hp.mDeviceToAbsoluteTracking);
-    head.rot = quatFromMatrix(hp.mDeviceToAbsoluteTracking);
-    if (head.valid && head.pos.y() < 2.4) {
-        m_headMax = std::max(m_headMax, head.pos.y());
-    }
-
     bool anyHidden = false;
-    std::vector<TrackerEvent> events;
     for (vr::TrackedDeviceIndex_t i = 0; i < vr::k_unMaxTrackedDeviceCount; i++) {
         if (m_devicesInfo[i].deviceClass != vr::TrackedDeviceClass_GenericTracker)
             continue;
-        auto it = m_analyzers.find(i);
-        if (it == m_analyzers.end()) {
-            it = m_analyzers.emplace(i, TrackerAnalyzer(i, m_analysisSettings)).first;
+        // a hidden tracker keeps whatever state it had
+        if (m_devicesInfo[i].connected && isFinalPoseHidden(finalPoses[i])) {
+            anyHidden = true;
+            continue;
         }
-        TrackerSample s;
-        s.valid = m_devicesInfo[i].connected && isFinalPoseTracking(finalPoses[i]);
-        s.hidden = m_devicesInfo[i].connected && isFinalPoseHidden(finalPoses[i]);
-        anyHidden |= s.hidden;
-        s.pos = posFromMatrix(finalPoses[i].mDeviceToAbsoluteTracking);
-        s.rot = quatFromMatrix(finalPoses[i].mDeviceToAbsoluteTracking);
-        it->second.update(head, s, m_headMax, m_calibrationEpoch, events);
+        TrackerState& tracker = m_trackers[i];
+        const bool tracking = m_devicesInfo[i].connected && isFinalPoseTracking(finalPoses[i]);
+        if (tracking == tracker.tracking)
+            continue;
+        tracker.tracking = tracking;
+        const int result = (int)finalPoses[i].eTrackingResult;
+        if (!tracking) {
+            tracker.lostAt = t;
+            logEvent(t, "tracking_lost", (int)i, "result " + std::to_string(result));
+        } else if (!std::isnan(tracker.lostAt)) { // not the first time it's seen
+            const double absence = t - tracker.lostAt;
+            char buf[64];
+            std::snprintf(buf, sizeof(buf), "absent %.2f s (result %d)", absence, result);
+            logEvent(t, absence >= settings.minAbsenceSec ? "reentry" : "dropout", (int)i, buf);
+        }
     }
 
     if (anyHidden != m_posesHidden) {
         logEvent(t, anyHidden ? "poses_hidden" : "poses_shown", -1, anyHidden ? "SteamVR is hiding tracker poses (keyboard open?)" : "");
         m_posesHidden = anyHidden;
     }
-
-    for (const TrackerEvent& e : events) {
-        std::string detail;
-        if (e.type == TrackerEventType::Dropout || e.type == TrackerEventType::Regained) {
-            char buf[64];
-            std::snprintf(buf, sizeof(buf), "absent %.2f s (result %d)", e.absenceSec, (int)finalPoses[e.trackerId].eTrackingResult);
-            detail = buf;
-        } else if (e.type == TrackerEventType::Lost) {
-            detail = "result " + std::to_string((int)finalPoses[e.trackerId].eTrackingResult);
-        } else if (e.type == TrackerEventType::JumpMeasured && e.jump) {
-            const JumpMeasurement& j = *e.jump;
-            char buf[200];
-            std::snprintf(buf, sizeof(buf), "horizontal %s cm, height %s cm, yaw %s deg (walking %s deg)%s%s", fmtNum(j.calmHorizontal * 100.0, 1).c_str(), fmtNum(j.calmDy * 100.0, 1).c_str(),
-                fmtNum(j.calmDyawDeg, 1).c_str(), fmtNum(j.walkDyawDeg, 1).c_str(), j.timedOut ? " [partial: timed out]" : "", j.calibrationChangedBetween ? " [calibration changed in between]" : "");
-            detail = buf;
-            writeJump(j);
-            m_jumpHistory.push_back(j);
-        }
-        logEvent(e.t, toString(e.type), (int)e.trackerId, detail);
-    }
-}
-
-void ReentryLogger::writeJump(const JumpMeasurement& j)
-{
-    auto age = [](const auto& snap, double ref) { return snap ? ref - snap->t : NAN; };
-    auto delay = [](const auto& snap, double ref) { return snap ? snap->t - ref : NAN; };
-    std::fprintf(m_jumps, "%.4f,%s,%u,%s,%.4f,%.4f,%.3f,%d,%d,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n", j.measuredAt, wallClock().c_str(), j.trackerId, roleLabel(j.trackerId).c_str(), j.lostAt,
-        j.regainedAt, j.regainedAt - j.lostAt, j.timedOut ? 1 : 0, j.calibrationChangedBetween ? 1 : 0, fmtNum(j.calmDx, 4).c_str(), fmtNum(j.calmDy, 4).c_str(), fmtNum(j.calmDz, 4).c_str(),
-        fmtNum(j.calmHorizontal, 4).c_str(), fmtNum(j.worldDx, 4).c_str(), fmtNum(j.worldDz, 4).c_str(), fmtNum(j.calmDyawDeg, 3).c_str(), fmtNum(j.walkDyawDeg, 3).c_str(),
-        fmtNum(age(j.calmBefore, j.lostAt), 2).c_str(), fmtNum(delay(j.calmAfter, j.regainedAt), 2).c_str(), fmtNum(age(j.fitBefore, j.lostAt), 2).c_str(),
-        fmtNum(delay(j.fitAfter, j.regainedAt), 2).c_str(), fmtNum(j.fitBefore ? j.fitBefore->rms : NAN, 4).c_str(), fmtNum(j.fitAfter ? j.fitAfter->rms : NAN, 4).c_str());
-    std::fflush(m_jumps);
 }
 
 void ReentryLogger::tick(double currentTime)
@@ -739,7 +672,7 @@ void ReentryLogger::tick(double currentTime)
     if (includeReferences)
         m_lastReferenceRow = t;
     writePoseRows(t, finalPoses, includeReferences);
-    runAnalysis(t, finalPoses);
+    checkTracking(t, finalPoses);
 
     if (currentTime - m_lastFlush >= k_FLUSH_INTERVAL_SEC) {
         m_lastFlush = currentTime;
@@ -750,196 +683,6 @@ void ReentryLogger::tick(double currentTime)
             logEvent(t, "size_limit_reached", -1, "");
             stopRecording();
         }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// UI page (desktop window and dashboard overlay). Plain English strings for now; this page is a
-// developer tool for the alignment project, not a finished user feature.
-
-void ReentryLogger::drawPage(double currentTime)
-{
-    ImGui::TextTitle("Re-entry logger (for debugging only)");
-    ImGui::TextWrapped("This only helps track down problems, so it's safe to turn off. None of the fixes on the Tracking Fixes page depend on it. It's also fine to leave on: on the 16-core PC it was tested on, all of Space Calibrator used under 1%% of the processor while recording.");
-    if (ImGui::Checkbox("Toggle debugging", &settings.autoStart)) {
-        onDebuggingToggled(currentTime);
-    }
-    ImGui::Spacing();
-    ImGui::TextWrapped("Records both tracking systems while you play, and measures how far the base-station trackers jump relative to the headset each time they lose tracking and come back.");
-    ImGui::Spacing();
-
-    auto* mgr = CalibrationManager::getInstance();
-    bool anyContinuous = false;
-    for (size_t i = 0; i < mgr->getCalibrationCount(); i++) {
-        const auto& c = mgr->getCalibration(i);
-        anyContinuous |= c.isActive && c.isContinuousCalibration();
-    }
-    if (anyContinuous) {
-        ImGui::TextWrappedColored(ImVec4(0.92f, 0.8f, 0.55f, 1.0f), "Continuous calibration is on. It keeps moving the offset, which hides the jumps we want to measure. Turn it off while logging.");
-    }
-    if (!mgr->getIpcClient().IsConnected()) {
-        ImGui::TextWrappedColored(ImVec4(0.92f, 0.8f, 0.55f, 1.0f), "The Space Calibrator driver isn't connected, so raw driver poses are missing from the log. Final poses and jump measurements still work.");
-    }
-
-    if (m_recording) {
-        if (ImGui::Button("Stop recording")) {
-            stopRecording();
-        }
-        if (m_recording) {
-            const double t = currentTime - m_sessionStart;
-            ImGui::SameLine();
-            ImGui::Text("Recording for %02d:%02d:%02d, %llu pose rows", (int)(t / 3600), (int)std::fmod(t / 60, 60), (int)std::fmod(t, 60), (unsigned long long)m_poseRows);
-        }
-    } else {
-        if (ImGui::Button("Start recording")) {
-            startRecording(currentTime);
-        }
-        ImGui::SameLine();
-        ImGui::TextUnformatted("Not recording");
-    }
-    ImGui::SameLine();
-    if (ImGui::Button("Open log folder")) {
-        std::error_code ec;
-        std::filesystem::create_directories(logsRoot(), ec);
-        platform::launchDirInFileBrowser(m_sessionDir.empty() ? logsRoot() : m_sessionDir);
-    }
-
-    bool changed = false;
-    ImGui::SetNextItemWidth(200.0f);
-    if (ImGui::SliderInt("Samples per second", &settings.sampleRateHz, 5, 90)) {
-        settings.lowerRateLater = false;
-        m_sessionMinRateHz = 0;
-        changed = true;
-    }
-    ImGui::SetNextItemWidth(200.0f);
-    float minAbsence = (float)settings.minAbsenceSec;
-    if (ImGui::SliderFloat("Seconds lost before it counts as a re-entry", &minAbsence, 0.5f, 15.0f, "%.1f s")) {
-        settings.minAbsenceSec = minAbsence;
-        changed = true;
-    }
-    if (changed) {
-        saveSettings();
-    }
-    if (m_recording && settings.minAbsenceSec != m_analysisSettings.minAbsenceSec) {
-        ImGui::TextDisabled("The re-entry threshold applies from the next recording.");
-    }
-
-    if (!m_recording) {
-        return;
-    }
-
-    ImGui::SeparatorText("Live");
-    const double now = currentTime - m_sessionStart;
-    ImGui::Text("Headset: %s, %s. Tallest head height so far: %.2f m", m_headTracking ? "tracking" : "not tracking", activityName(m_lastActivity), m_headMax);
-
-    if (ImGui::BeginTable("reentry_trackers", 5, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-        ImGui::TableSetupColumn("Tracker");
-        ImGui::TableSetupColumn("Serial");
-        ImGui::TableSetupColumn("Status");
-        ImGui::TableSetupColumn("Dropouts / min");
-        ImGui::TableSetupColumn("Walking yaw error");
-        ImGui::TableHeadersRow();
-        for (const auto& [index, analyzer] : m_analyzers) {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(roleLabel(index).c_str());
-            ImGui::TableNextColumn();
-            ImGui::TextUnformatted(m_devicesInfo[index].serial.c_str());
-            ImGui::TableNextColumn();
-            if (!analyzer.isTracking())
-                ImGui::TextUnformatted("lost");
-            else if (analyzer.isWaitingForAfter())
-                ImGui::TextUnformatted("back, measuring (stand still, then walk)");
-            else
-                ImGui::TextUnformatted("tracking");
-            ImGui::TableNextColumn();
-            ImGui::Text("%d", analyzer.dropoutsInLastMinute(now));
-            ImGui::TableNextColumn();
-            if (analyzer.lastFit())
-                ImGui::Text("%.1f deg (%.0f s ago)", analyzer.lastFit()->yaw * k_RAD_TO_DEG, now - analyzer.lastFit()->t);
-            else
-                ImGui::TextDisabled("walk around");
-        }
-        ImGui::EndTable();
-    }
-
-    ImGui::SeparatorText("Re-entry jumps this session");
-    if (m_jumpHistory.empty()) {
-        ImGui::TextWrapped("None yet. Leave base-station coverage for a few seconds and come back, then stand still for a moment and walk a few steps.");
-    } else {
-        if (ImGui::BeginTable("reentry_jumps", 7, ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-            ImGui::TableSetupColumn("Tracker");
-            ImGui::TableSetupColumn("Away");
-            ImGui::TableSetupColumn("Horizontal");
-            ImGui::TableSetupColumn("Height");
-            ImGui::TableSetupColumn("Yaw (standing)");
-            ImGui::TableSetupColumn("Yaw (walking)");
-            ImGui::TableSetupColumn("Notes");
-            ImGui::TableHeadersRow();
-            for (auto it = m_jumpHistory.rbegin(); it != m_jumpHistory.rend(); ++it) {
-                const JumpMeasurement& j = *it;
-                ImGui::TableNextRow();
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(roleLabel(j.trackerId).c_str());
-                ImGui::TableNextColumn();
-                ImGui::Text("%.0f s", j.regainedAt - j.lostAt);
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(std::isnan(j.calmHorizontal) ? "-" : (fmtNum(j.calmHorizontal * 100.0, 1) + " cm").c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(std::isnan(j.calmDy) ? "-" : (fmtNum(j.calmDy * 100.0, 1) + " cm").c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(std::isnan(j.calmDyawDeg) ? "-" : (fmtNum(j.calmDyawDeg, 1) + " deg").c_str());
-                ImGui::TableNextColumn();
-                ImGui::TextUnformatted(std::isnan(j.walkDyawDeg) ? "-" : (fmtNum(j.walkDyawDeg, 1) + " deg").c_str());
-                ImGui::TableNextColumn();
-                std::string notes;
-                if (j.timedOut)
-                    notes += "partial ";
-                if (j.calibrationChangedBetween)
-                    notes += "recalibrated ";
-                if (j.noMatchingStance)
-                    notes += "never stood the same way before and after ";
-                else if (!j.calmBefore)
-                    notes += "no 'before' snapshot ";
-                ImGui::TextUnformatted(notes.c_str());
-            }
-            ImGui::EndTable();
-        }
-
-        // quick consistency read: is the jump about the same every time? (world axes, so facing doesn't matter)
-        std::vector<const JumpMeasurement*> usable;
-        for (const auto& j : m_jumpHistory) {
-            if (!std::isnan(j.worldDx) && !j.calibrationChangedBetween)
-                usable.push_back(&j);
-        }
-        if (usable.size() >= 3) {
-            auto sd = [&](auto get) {
-                double mean = 0.0;
-                for (auto* j : usable)
-                    mean += get(*j);
-                mean /= (double)usable.size();
-                double var = 0.0;
-                for (auto* j : usable)
-                    var += (get(*j) - mean) * (get(*j) - mean);
-                return std::sqrt(var / (double)(usable.size() - 1));
-            };
-            const double sdX = sd([](const JumpMeasurement& j) { return j.worldDx; });
-            const double sdZ = sd([](const JumpMeasurement& j) { return j.worldDz; });
-            const double sdY = sd([](const JumpMeasurement& j) { return j.calmDy; });
-            const double sdYaw = sd([](const JumpMeasurement& j) { return j.calmDyawDeg; });
-            ImGui::Text("Spread across %zu measurements: %.1f cm sideways, %.1f cm height, %.1f deg yaw", usable.size(), std::hypot(sdX, sdZ) * 100.0, sdY * 100.0, sdYaw);
-            if (std::hypot(sdX, sdZ) < 0.05 && sdYaw < 3.0)
-                ImGui::TextWrapped("The jumps look consistent so far. A saved offset applied on re-entry might be enough.");
-            else
-                ImGui::TextWrapped("The jumps vary from one re-entry to the next, so a single saved offset won't cover them.");
-        } else {
-            ImGui::TextDisabled("Need at least 3 complete measurements to judge whether the jump is consistent.");
-        }
-    }
-
-    ImGui::SeparatorText("Recent events");
-    for (auto it = m_recentEvents.rbegin(); it != m_recentEvents.rend(); ++it) {
-        ImGui::TextUnformatted(it->text.c_str());
     }
 }
 

@@ -79,11 +79,8 @@ int entry_point(int argc, char* argv[])
     logging::Init(/* isOverlay */ true);
 
     // Setup config manager
-    bool bInitConfigSettings = false;
     spacecal::ConfigurationManager configManager;
-    if (configManager.init() == spacecal::ConfigurationError::FileNotExist) {
-        bInitConfigSettings = true;
-    }
+    configManager.init();
 
     // Load locale strings
     spacecal::LocalisationManager localisationManager;
@@ -97,22 +94,19 @@ int entry_point(int argc, char* argv[])
     if (!vrState.init()) {
         // @TODO: Present error to user in friendly way
         LOG_CRITICAL("Failed to initialise VRState D:");
-    } else {
-        if (bInitConfigSettings) {
-            vr::EVRSettingsError vrErr = vr::EVRSettingsError::VRSettingsError_None;
-            bool bEnableBaseStationMgmt = vr::VRSettings()->GetBool(vr::k_pch_Lighthouse_Section, vr::k_pch_Lighthouse_EnableBluetooth_Bool, &vrErr);
-        }
     }
 
     spacecal::Window* theWindow = new spacecal::Window;
     if (!theWindow) {
-        platform::showMessageDialog("An error occured initialising Space Calibrator Nova", "Couldn't allocate enough memory for the window!");
+        platform::showMessageDialog("An error occurred initialising Space Calibrator Nova", "Couldn't allocate enough memory for the window!");
         LOG_FATAL("Failed to allocate memory for the main window!");
         return -1;
     }
 
     if (!theWindow->CreateNativeWindow(eGraphicsApi)) {
         LOG_FATAL("Failed to create native window");
+        // its threads have to end first, or closing ends in a crash report instead
+        spacecal::bluetooth::shutdown_base_station_management();
         return -1;
     }
 
@@ -141,19 +135,7 @@ int entry_point(int argc, char* argv[])
     spacecal::reentry::ReentryLogger* pReentryLogger = new spacecal::reentry::ReentryLogger;
 
     // load license text
-    std::string szLicensesPath = (util::getSpaceCalibratorInstallDir() / "LICENSE").string();
-    if (std::filesystem::is_regular_file(szLicensesPath)) {
-        FILE* pFile = fopen(szLicensesPath.c_str(), "rb");
-        fseek(pFile, 0, SEEK_END);
-        size_t fileSize = ftell(pFile);
-        spacecal::g_licenses_text.resize(fileSize + 1);
-        rewind(pFile);
-        size_t bytesRead = fread(spacecal::g_licenses_text.data(), 1, fileSize, pFile);
-        fclose(pFile);
-        // ensure null terminator
-        spacecal::g_licenses_text[bytesRead] = '\0';
-        spacecal::g_licenses_text.resize(bytesRead);
-    }
+    spacecal::g_licenses_text = util::readFile(util::getSpaceCalibratorInstallDir() / "LICENSE").value_or("");
 
     LOG_INFO("Started Space Calibrator Nova!");
 

@@ -45,6 +45,45 @@ public:
     void run_periodic_tasks() noexcept override { }
 };
 
+// Writes a log file. The library's own file sink turns the path into text with the PC's code page. For a user folder
+// with a character outside that code page this fails and ends the program, and for the driver that program is
+// SteamVR. This one opens the file by its real name, and a log that can't be opened is left out
+class PathFileSink final : public quill::Sink {
+public:
+    explicit PathFileSink(const std::filesystem::path& path)
+        : m_pFile(util::openFile(path, "w"))
+    {
+    }
+
+    ~PathFileSink() override
+    {
+        if (m_pFile)
+            fclose(m_pFile);
+    }
+
+    void write_log(quill::MacroMetadata const* /** log_metadata **/, uint64_t /** log_timestamp **/,
+        std::string_view /** thread_id **/, std::string_view /** thread_name **/,
+        std::string const& /** process_id **/, std::string_view /** logger_name **/,
+        quill::LogLevel /** log_level **/, std::string_view /** log_level_description **/,
+        std::string_view /** log_level_short_code **/,
+        std::vector<std::pair<std::string, std::string>> const* /** named_args **/,
+        std::string_view /** log_message **/, std::string_view log_statement) override
+    {
+        if (m_pFile)
+            fwrite(log_statement.data(), 1, log_statement.size(), m_pFile);
+    }
+
+    void flush_sink() noexcept override
+    {
+        if (m_pFile)
+            fflush(m_pFile);
+    }
+    void run_periodic_tasks() noexcept override { }
+
+private:
+    FILE* m_pFile = nullptr;
+};
+
 class DriverLogSink final : public quill::Sink {
 public:
     DriverLogSink() = default;
@@ -142,13 +181,18 @@ void DeleteOldLogFiles(const std::filesystem::path& directoryPath, bool isOverla
 {
     std::string szLatestFilename = isOverlay ? "log_overlay_latest.log" : "log_driver_latest.log";
     std::string szLogStart = isOverlay ? "log_overlay_" : "log_driver_";
-    for (const auto& entry : std::filesystem::directory_iterator(directoryPath)) {
-        if (entry.is_regular_file() && entry.path().filename() != szLatestFilename) {
-            std::string fileName = entry.path().filename().string();
+    // without errors that end the program: this also runs inside SteamVR, and an old log that's open somewhere else
+    // can't be deleted
+    std::error_code error;
+    for (std::filesystem::directory_iterator it(directoryPath, error), end; !error && it != end; it.increment(error)) {
+        const auto& entry = *it;
+        std::error_code entryError;
+        if (entry.is_regular_file(entryError) && entry.path().filename() != szLatestFilename) {
+            std::string fileName = util::toUtf8(entry.path().filename());
             int year, month, day, hour, minute, second;
 
             if (fileName.substr(0, szLogStart.size()) == szLogStart && ParseLogFilename(fileName, year, month, day, hour, minute, second) && IsFileOlderThan30Days(year, month, day, hour, minute, second)) {
-                std::filesystem::remove(entry.path());
+                std::filesystem::remove(entry.path(), entryError);
             }
         }
     }
@@ -165,16 +209,21 @@ void DeleteOldLogFiles(const std::filesystem::path& directoryPath, bool isOverla
 #define MAKE_LOGGER_OVERLAY(title)                                                 \
     quill::Frontend::create_or_get_logger(title,                                   \
         { CONSOLE_SINK                                                             \
-                quill::Frontend::create_or_get_sink<quill::FileSink>(logFilePath), \
-            quill::Frontend::create_or_get_sink<quill::FileSink>(logFilePath2),    \
+                quill::Frontend::create_or_get_sink<PathFileSink>(logFileName, logFilePath), \
+            quill::Frontend::create_or_get_sink<PathFileSink>(logFileName2, logFilePath2),    \
             quill::Frontend::create_or_get_sink<UiHaltOnErrorSink>("halt_on_error") });
 #define MAKE_LOGGER_DRIVER(title)                                               \
     quill::Frontend::create_or_get_logger(title,                                \
-        { quill::Frontend::create_or_get_sink<quill::FileSink>(logFilePath),    \
-            quill::Frontend::create_or_get_sink<quill::FileSink>(logFilePath2), \
+        { quill::Frontend::create_or_get_sink<PathFileSink>(logFileName, logFilePath),    \
+            quill::Frontend::create_or_get_sink<PathFileSink>(logFileName2, logFilePath2), \
             quill::Frontend::create_or_get_sink<DriverLogSink>("driverlog") });
 
 void Init(bool isOverlay)
+{
+    InitIn(util::getSpaceCalibratorLogsDir(), isOverlay);
+}
+
+void InitIn(const std::filesystem::path& logsDirectory, bool isOverlay)
 {
     assert(s_logger == nullptr);
     assert(s_loggerOpenVr == nullptr);
@@ -187,9 +236,12 @@ void Init(bool isOverlay)
 
     const char* logType = isOverlay ? "overlay" : "driver";
 
-    std::string logFilePath = (util::getSpaceCalibratorLogsDir() / fmt::format("log_{}_{:%Y_%m_%d_%H_%M_%S}.log", logType, tm)).string();
-    std::string logFilePath2 = (util::getSpaceCalibratorLogsDir() / fmt::format("log_{}_latest.log", logType)).string();
-    DeleteOldLogFiles(util::getSpaceCalibratorLogsDir(), isOverlay);
+    // the names are only what the log library knows the two files by
+    const std::string logFileName = fmt::format("log_{}_{:%Y_%m_%d_%H_%M_%S}.log", logType, tm);
+    const std::string logFileName2 = fmt::format("log_{}_latest.log", logType);
+    const std::filesystem::path logFilePath = logsDirectory / logFileName;
+    const std::filesystem::path logFilePath2 = logsDirectory / logFileName2;
+    DeleteOldLogFiles(logsDirectory, isOverlay);
 
     if (isOverlay) {
         s_logger = MAKE_LOGGER_OVERLAY("overlay");

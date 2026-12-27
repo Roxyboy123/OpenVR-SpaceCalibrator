@@ -242,7 +242,7 @@ namespace renderer {
     {
         ID3D11ShaderResourceView* pSrv = nullptr;
 
-        int image_width, image_height, nrChannels;
+        int image_width = 0, image_height = 0, nrChannels = 0;
         unsigned char* textureData = stbi_load(szFilePath.c_str(), &image_width, &image_height, &nrChannels, STBI_rgb_alpha);
         if (textureData) {
             D3D11_TEXTURE2D_DESC desc;

@@ -28,7 +28,9 @@ std::vector<fs::path> findRecordingsBefore(const fs::path& root, const std::stri
     std::vector<fs::path> older; // newest first
     std::error_code ec;
     for (fs::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
+        // not string(), which fails for a name with a character that isn't in the Windows code page
+        const std::u8string u8name = it->path().filename().u8string();
+        const std::string name(u8name.begin(), u8name.end());
         std::error_code typeError;
         if (isRecordingName(name) && name < before && name >= keepBefore && !it->is_symlink(typeError) && it->is_directory(typeError))
             older.push_back(it->path());

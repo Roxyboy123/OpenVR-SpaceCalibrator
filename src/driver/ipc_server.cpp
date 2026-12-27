@@ -4,6 +4,7 @@
 #include "log.h"
 #include "platform.h"
 #include "tracked_device_provider.h"
+#include <mutex>
 
 namespace ipc {
 const ::IpcFunction_t Server::m_funcs[] = {
@@ -91,12 +92,20 @@ void Server::Callback_RequestVirtualDesktopProps(::IpcCommandType_t cmdType, ::I
 
 void Server::UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::DriverPose_t& pose)
 {
-    if (unWhichDevice < 0 || unWhichDevice >= vr::k_unMaxTrackedDeviceCount) {
+    if (unWhichDevice >= vr::k_unMaxTrackedDeviceCount) {
         LOG_IPC_FATAL("Attempted to update shared pose buffer, but got invalid device index {}...", unWhichDevice);
         return;
     }
-    m_driver->m_poses[unWhichDevice] = pose;
-    if (!ipc_server_write_shared_memory(m_hIpc, m_poseDataOperation, m_driver->m_poses, sizeof(m_driver->m_poses))) {
+    {
+        std::lock_guard lock(m_driver->m_posesMutex);
+        m_driver->m_poses[unWhichDevice] = pose;
+    }
+    // only this device's part of the buffer. every device has its own thread, and writing all of them each time could put
+    // back an older pose of another device, besides copying 64 poses for every pose that comes in
+    ::IpcOperation_t poseOperation = m_poseDataOperation;
+    poseOperation.dwSharedMemoryOffset += unWhichDevice * sizeof(vr::DriverPose_t);
+    vr::DriverPose_t data = pose;
+    if (!ipc_server_write_shared_memory(m_hIpc, poseOperation, &data, sizeof(data))) {
         LOG_IPC_ERROR("Tried updating shared pose buffer, but operation is invalid!");
     }
     if (unWhichDevice == vr::k_unTrackedDeviceIndex_Hmd) {
@@ -104,8 +113,26 @@ void Server::UpdatePose(vr::TrackedDeviceIndex_t unWhichDevice, const vr::Driver
             LOG_IPC_ERROR("Tried updating HMD metadata, but operation is invalid!");
         }
     }
-    ipc_client_read_shared_memory(m_hIpc, m_deviceTransformOperation, &m_driver->m_transforms, sizeof(m_driver->m_transforms));
-    ipc_client_read_shared_memory(m_hIpc, m_stationHoldOperation, &m_driver->m_stationHold, sizeof(m_driver->m_stationHold));
+}
+
+// Both keep what they had when the overlay is writing right now. They read into a copy first, as other devices' threads
+// are using the same values at that moment
+void Server::ReadDeviceTransform(vr::TrackedDeviceIndex_t unWhichDevice, protocol::Command_SetDeviceTransform_t& transform)
+{
+    if (unWhichDevice >= vr::k_unMaxTrackedDeviceCount)
+        return;
+    ::IpcOperation_t transformOperation = m_deviceTransformOperation;
+    transformOperation.dwSharedMemoryOffset += unWhichDevice * sizeof(protocol::Command_SetDeviceTransform_t);
+    protocol::Command_SetDeviceTransform_t data;
+    if (ipc_client_read_shared_memory(m_hIpc, transformOperation, &data, sizeof(data)))
+        transform = data;
+}
+
+void Server::ReadStationHold(protocol::SharedData_StationHold& stationHold)
+{
+    protocol::SharedData_StationHold data;
+    if (ipc_client_read_shared_memory(m_hIpc, m_stationHoldOperation, &data, sizeof(data)))
+        stationHold = data;
 }
 
 void Server::UpdateSystemButton(const protocol::SharedData_SystemButton& systemButton)

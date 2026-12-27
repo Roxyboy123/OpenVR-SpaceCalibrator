@@ -1,6 +1,7 @@
 #pragma once
 
 #include <filesystem>
+#include <stop_token>
 #include <string>
 
 // clang-format off
@@ -93,6 +94,11 @@ void showFileInFileBrowser(const std::filesystem::path& file);
 void launchDirInFileBrowser(const std::filesystem::path& szDirectory);
 // launches a url in the default web browser
 void launchWebpage(const std::string& szUrl);
+
+// Opens SteamVR's lighthouse console on one receiver for a few seconds, without sending it any commands. That makes
+// SteamVR work out from scratch where the tracker on it is. Takes up to 10 seconds, so not for the main thread.
+// Returns whether it connected to the receiver and closed again. Only on Windows
+bool openLighthouseConsole(const std::filesystem::path& steamvr, const std::string& receiver, std::stop_token stop);
 
 void setThreadName(const std::string& threadName);
 

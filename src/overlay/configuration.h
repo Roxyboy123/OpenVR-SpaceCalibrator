@@ -15,6 +15,7 @@ enum class ConfigurationError {
     Ok,
     FileNotExist,
     JsonCorrupt,
+    Unreadable, // couldn't even tell whether it's there
     SerialiseFail,
     SingletonExists,
     Count,
@@ -44,5 +45,6 @@ private:
     static ConfigurationManager* s_instance;
 
     Configuration m_config;
+    mutable bool m_keepOldFileOnSave = false; // it couldn't be read at startup
 };
 } // namespace spacecal
