@@ -23,7 +23,7 @@ The pose log is roughly 90 MB per hour at 30 samples a second and 55 MB at 15. W
 
 ## Base station fix (experimental)
 
-"Hold base stations still" on the **Tracking Fixes** page, off by default.
+"Hold base stations still" on the **Tracking Fixes** page, on by default.
 
 SteamVR measures a tracker relative to one base station and keeps re-estimating where that station is. Each new estimate moves every tracker seen by that station, with or without a tracking loss. With the setting on, starting a calibration saves the base station poses, and the driver swaps the live estimate for the saved one before applying the calibration.
 

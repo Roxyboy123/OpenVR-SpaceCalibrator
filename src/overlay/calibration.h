@@ -263,6 +263,7 @@ public:
     bool realignManualTPose = false; // if set to true, the user can fix them with a T-pose for a while after they could have come off
     bool rememberWornTrackers = false; // if set to true, remembers where they're worn and checks that once after a restart
     bool realignHeight = false; // if set to true, the checks of where they're worn also fix the height
+    bool realignWithTouch = false; // if set to true, the user can fix them by touching them with the controllers
     bool realignTurnFromWalk = false; // if set to true, a few steps after a start or a sleep fix trackers that are turned by a lot
     bool realignAnyTimeTPose = false; // if set to true, checks where they're worn after a walk-out and moves them back. named after the T-pose it needed at first
     bool undoHeadsetJumps = false; // if set to true, puts the trackers back when the headset loses its place for a moment and the room jumps
@@ -271,7 +272,7 @@ public:
     stuck_tracker::Watcher stuckTrackers;
     stuck_tracker::Event stuckTrackerEvent = stuck_tracker::Event::None; // from the last realignTick
     // any of the fixes that move the trackers back by themselves is on
-    [[nodiscard]] bool movesTrackersBack() const { return realignAfterSleep || realignAfterRestart || realignAnyTimeTPose || realignManualTPose || rememberWornTrackers || undoHeadsetJumps || realignTurnFromWalk; }
+    [[nodiscard]] bool movesTrackersBack() const { return realignAfterSleep || realignAfterRestart || realignAnyTimeTPose || realignManualTPose || rememberWornTrackers || undoHeadsetJumps || realignTurnFromWalk || realignWithTouch; }
     [[nodiscard]] bool canRealign() const;
     void realignTick(double currentTime, const wake::Pose& standing, const std::vector<Eigen::Vector3d>& room, uint64_t roomMap);
     bool holdBaseStations = false; // if set to true, trackers use stationReferences instead of SteamVR's live estimate of where the base stations are

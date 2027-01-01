@@ -294,6 +294,7 @@ namespace spacecal {
                     bool realign_any_time_t_pose = false; // experimental: checks where the trackers are worn after a walk-out. it needed a T-pose at first, hence the name
                     bool realign_height = false; // experimental: those checks, and the one after a restart, also compare the height
                     bool realign_turn_from_walk = false; // experimental: a few steps after a start or a sleep fix trackers that are turned by 12 degrees or more
+                    bool realign_with_touch = false; // experimental: the user can fix them by touching them with the controllers
                     bool realign_manual_t_pose = false; // experimental: the user can fix them with a T-pose for a while after they could have come off
                     std::optional<bool> remember_worn_trackers; // experimental: keep worn_trackers and use them. it was part of realign_any_time_t_pose at first, so that decides while this isn't set
                     bool undo_headset_jumps = false; // experimental: when the headset loses its place for a moment, put the trackers back
@@ -317,8 +318,9 @@ namespace spacecal {
                 bool advanced_settings = false;
                 bool ignore_stage_tracking_warning = false;
 
-                // everything this fork changes has a switch. with all of them off it behaves like the original. on by
-                // default, except for what's experimental
+                // everything this fork changes has a switch. with all of them off it behaves like the original. the
+                // experimental ones get turned on by ConfigurationManager::turnOnTrackingFixes, except for the T-poses,
+                // and those for Index controllers by setUpIndexFixes
                 bool start_minimized = true;
                 bool stop_stuck_calibrations = true;
                 bool ignore_boundary_reloads = true;
@@ -329,7 +331,7 @@ namespace spacecal {
                 bool index_fixes_set_up = false; // whether those two were turned on once, when that combination was found
                 bool index_notice = false; // whether to still tell the user about that
                 bool auto_launch_set_up = false; // whether opening with SteamVR was turned on once. SteamVR keeps the switch
-                bool experimental_offered = false; // whether the question about the experimental features was answered
+                bool experimental_offered = false; // whether the notice that the tracking fixes are on was answered. it was a question at first, hence the name
 
                 BaseStationManagementData base_stations;
                 std::vector<StationLink> station_links;

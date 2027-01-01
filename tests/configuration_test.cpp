@@ -39,6 +39,18 @@ static std::string fileText(const fs::path& path)
     return util::readFile(path).value_or("<no file>");
 }
 
+// what someone new gets: everything except for the T-poses and what's only for Index controllers
+static bool fixesAreOn(const spacecal::Configuration& config)
+{
+    if (config.calibrations.empty())
+        return false;
+    const auto& c = config.calibrations[0];
+    return config.warn_station_moves && c.hold_base_stations && c.realign_after_sleep && c.realign_after_restart && c.realign_any_time_t_pose
+        && c.remember_worn_trackers == true && c.realign_height && c.realign_turn_from_walk && c.realign_with_touch && c.undo_headset_jumps
+        && c.restart_stuck_trackers == bool(OS_WINDOWS) && !c.realign_with_t_pose && !c.realign_manual_t_pose
+        && !config.system_button_opens_menu && !config.desktop_pointer;
+}
+
 // One case per run, as the settings can only be started once per program. Each gets its own settings folder, with a
 // name like a Windows user folder can have
 int main(int argc, char** argv)
@@ -67,16 +79,26 @@ int main(int argc, char** argv)
 
     if (which == "missing") {
         // first start: default settings, and the file is made
-        CHECK(isFirstStart(manager.init()));
+        const ConfigurationError started = manager.init();
+        CHECK(isFirstStart(started));
         CHECK(ConfigurationManager::getInstance() == &manager);
         CHECK(contains(fileText(file), "\"dataVersion\""));
         CHECK(!fs::exists(kept, ec));
-        CHECK(config.start_minimized && config.stop_stuck_calibrations && !config.warn_station_moves);
+        CHECK(config.start_minimized && config.stop_stuck_calibrations);
+        CHECK(fixesAreOn(config));
         // and it can be read again
         config.start_minimized = false;
         CHECK(manager.loadConfiguration() == ConfigurationError::Ok);
         CHECK(config.start_minimized);
         CHECK(config.calibrations.size() == 1);
+        // what came from the registry is saved before the fixes are turned on. each start does that again until the notice
+        // is answered, but this only reads the file
+        CHECK(started == ConfigurationError::Ok || fixesAreOn(config));
+        // resetting the settings turns them on again too
+        config.experimental_offered = true;
+        config.calibrations[0].hold_base_stations = config.warn_station_moves = false;
+        manager.resetConfiguration();
+        CHECK(!config.experimental_offered && fixesAreOn(config));
         // a second one in the same program is refused and changes nothing
         ConfigurationManager second;
         CHECK(second.init() == ConfigurationError::SingletonExists);
@@ -96,7 +118,7 @@ int main(int argc, char** argv)
         CHECK(manager.loadConfiguration() == ConfigurationError::Ok);
     } else if (which == "roundtrip") {
         CHECK(isFirstStart(manager.init()));
-        config.calibrations.resize(2);
+        config.calibrations.assign(2, {}); // without what a first start turns on
         auto& calibration = config.calibrations[0];
         calibration.is_active = true;
         calibration.calibrated_transform = { 1.25f, -0.5f, 3.0f, 170.5f, -2.0f, 0.25f };
@@ -182,7 +204,8 @@ int main(int argc, char** argv)
         CHECK(config.calibrations.size() == 2);
         if (config.calibrations.size() == 2) {
             const auto& read = config.calibrations[0];
-            CHECK(read.is_active && read.hold_base_stations && read.realign_after_restart && !read.realign_after_sleep);
+            CHECK(read.is_active && read.hold_base_stations && read.realign_after_restart && !read.realign_with_t_pose);
+            CHECK(fixesAreOn(config)); // it was never told about them
             CHECK(read.calibrated_transform.x == 1.5f && read.calibrated_transform.yaw == 90.0f);
             CHECK(read.relative_transform.x == 1.5f && read.relative_transform.y == -0.25f && read.relative_transform.z == 2.0f);
             CHECK(read.relative_transform.yaw == 90.0f && read.relative_transform.pitch == 1.0f && read.relative_transform.roll == -1.0f);
@@ -214,12 +237,12 @@ int main(int argc, char** argv)
         CHECK(manager.init() == ConfigurationError::Ok);
         CHECK(config.dataVersion == spacecal::config::versioned::DataVersions::_2);
         CHECK(config.ui_locale == "fr" && config.advanced_settings);
-        // what version 0 didn't have keeps its default
-        CHECK(config.start_minimized && config.stop_stuck_calibrations && !config.warn_station_moves);
+        // what version 0 didn't have gets its default
+        CHECK(config.start_minimized && config.stop_stuck_calibrations && fixesAreOn(config));
         CHECK(config.calibrations.size() == 1);
         if (config.calibrations.size() == 1) {
             const auto& read = config.calibrations[0];
-            CHECK(read.is_active && !read.hold_base_stations);
+            CHECK(read.is_active);
             CHECK(read.calibrated_transform.x == 0.5f && read.calibrated_transform.z == -2.0f && read.calibrated_transform.yaw == -45.0f);
             CHECK(read.calibration_speed == 1);
             CHECK(read.reference_device.tracking_system == "oculus" && read.target_device.serial == "LHR-2");
@@ -235,6 +258,24 @@ int main(int argc, char** argv)
         CHECK(!config.start_minimized && config.stop_stuck_calibrations);
         CHECK(config.calibrations.size() == 1 && config.calibrations[0].is_active && config.calibrations[0].scale == 1.5f);
         CHECK(!fs::exists(kept, ec));
+    } else if (which == "answered") {
+        // someone who already used this fork: their switches stay as they are, and ones they never had stay off
+        CHECK(util::replaceFile(file, R"({ "dataVersion": 2, "experimental_offered": true,
+  "calibrations": [ { "is_active": true, "hold_base_stations": true, "realign_with_t_pose": true, "realign_height": false } ] })"));
+        CHECK(manager.init() == ConfigurationError::Ok);
+        CHECK(config.calibrations.size() == 1);
+        if (config.calibrations.size() == 1) {
+            const auto& read = config.calibrations[0];
+            CHECK(read.hold_base_stations && read.realign_with_t_pose);
+            CHECK(!read.realign_height && !read.realign_with_touch && !read.realign_after_sleep && !read.undo_headset_jumps);
+        }
+        CHECK(!config.warn_station_moves);
+    } else if (which == "continuous") {
+        // from the original, with continuous calibration on: the fixes would get in its way
+        CHECK(util::replaceFile(file, R"({ "dataVersion": 2, "calibrations": [ { "is_active": true, "continuous": { "is_active": true } } ] })"));
+        CHECK(manager.init() == ConfigurationError::Ok);
+        CHECK(config.experimental_offered && !config.warn_station_moves);
+        CHECK(config.calibrations.size() == 1 && config.calibrations[0].continuous.is_active && !config.calibrations[0].hold_base_stations && !config.calibrations[0].realign_after_sleep);
     } else if (which == "unreadable") {
 #if OS_WINDOWS
         printf("not on Windows: it needs a link that points at itself\n");

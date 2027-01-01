@@ -136,7 +136,7 @@ if (MSVC)
     target_compile_options(ConfigurationTest PRIVATE /bigobj)
 endif()
 target_link_libraries(ConfigurationTest PRIVATE SpaceCalibratorCommon quill fmt Vulkan-Headers)
-foreach(CASE missing corrupt empty roundtrip upgrade1 upgrade0 newer unreadable held)
+foreach(CASE missing corrupt empty roundtrip upgrade1 upgrade0 newer answered continuous unreadable held)
     add_test(NAME ConfigurationTest_${CASE} COMMAND ConfigurationTest ${CASE})
 endforeach()
 

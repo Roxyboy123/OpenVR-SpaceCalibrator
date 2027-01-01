@@ -1,17 +1,19 @@
 # Space Calibrator Nova: Auto Calibration fork
 
-**Version 2.0.2-beta-6**, built on Space Calibrator Nova 2.0.2-beta, with the original's changes up to December 21, 2026
+**Version 2.0.2-beta-7**, built on Space Calibrator Nova 2.0.2-beta, with the original's changes up to December 21, 2026
 
 Full-body tracking with a headset that tracks itself (like the Steam Frame) and base station trackers (like Vive Trackers) has an annoying problem: the two drift apart. The headset goes to sleep, SteamVR restarts, or a base station's position gets re-estimated, and suddenly your feet are somewhere else.
 
 The usual fix is continuous calibration, which needs an extra tracker mounted on your headset. **This fork is for people who don't want to do that.** You calibrate once, and it keeps your trackers lined up after that.
 
 > [!IMPORTANT]
-> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s, Index controllers and two base stations. They are off until you turn them on. The ones marked **New** below have mostly been tested on recorded sessions, with only a little live use. **Fix a big turn when you take a few steps** and **Fix them yourself with a T-pose** haven't been tried in live use at all. Reports from other setups are very welcome.
+> **This version is untested.** It passes its automated tests, but it hasn't been tried in VR yet. If you'd rather wait, use [2.0.2-beta-6](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/tag/v2.0.2-beta-6).
+>
+> This is a beta. The tracking features are experimental, and so far they have only been tested with one setup: a Steam Frame, three Vive Tracker 3.0s, Index controllers and two base stations. Most of them are on by default, so please keep in mind that they may behave differently on yours. They've had basic testing on that setup and on recorded sessions, and the ones marked **New** below have had the least. The newest changes, from January 1, 2027, have passed automated tests but haven't been tried in VR yet: the fix for recentering before your trackers connect, touching your foot trackers on top, the 3 second hold at the waist, and having most features on for new users. If one causes problems, you can turn off just that one. Reports from other setups are very welcome.
 
 ## How to install
 
-**[Download SpaceCalibrator-2.0.2-beta-6.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-6/SpaceCalibrator-2.0.2-beta-6.zip)**
+**[Download SpaceCalibrator-2.0.2-beta-7.zip](https://github.com/Roxyboy123/OpenVR-SpaceCalibrator/releases/download/v2.0.2-beta-7/SpaceCalibrator-2.0.2-beta-7.zip)**
 
 You need Space Calibrator installed [from Steam](https://s.team/a/3368750) first.
 
@@ -70,7 +72,7 @@ The **UNDO** file only works if you used **INSTALL**, because it needs the backu
 
 Everything below has its own switch. The tracking ones are on the **Tracking Fixes** page, the rest is on **Other Fixes**. Use what works for you and leave the rest off.
 
-### Tracking (experimental, off by default)
+### Tracking (experimental, on by default except for the T-poses)
 
 | Feature | What it fixes |
 | --- | --- |
@@ -78,22 +80,21 @@ Everything below has its own switch. The tracking ones are on the **Tracking Fix
 | **Warn if a base station gets moved** (**New**) | Not noticing that a base station was bumped, which leaves all your trackers off until you calibrate again. Space Calibrator's taskbar button lights up and the Calibration page tells you. It's only a warning and doesn't change your tracking. It needs at least three trackers or base station controllers. |
 | **Fix the trackers after the headset sleeps** | All your trackers being in the wrong place after your headset sleeps. Put it back on, stand upright for a few seconds, and they move back. It also works if you only use base station controllers, like Index controllers. |
 | **Fix the trackers after SteamVR restarts** | Having to calibrate again every time you start SteamVR. |
-| **Also fix them with a T-pose** | Trackers that are still off after a sleep. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs trackers, and you can hold base station controllers, like Index controllers, while you do it. |
+| **Also fix them with a T-pose** | Trackers that are still off after a sleep. Look straight ahead and hold a T-pose for two seconds to line them up with your body. It needs trackers, and you can hold base station controllers, like Index controllers, while you do it. Off by default. |
 | **Fix the trackers after a walk-out** (**New**) | Trackers that come back all off to one side after you walk out of your base stations' view, or after you take your headset off and put it back on. You don't have to do anything: once you've stood upright for 20 seconds, it compares where your trackers are with where you usually wear them. If they're about 3.5 inches or more off, it keeps looking until you've turned a bit and it's sure, and then moves them back once. It needs a tracker on your waist or hip and one on each foot (more are fine), and fixes them sideways, not height or turn. While you sit or lie down it waits. |
 | **Remember how you wear them** (**New**) | The same, but right after SteamVR starts. It remembers where you wear your trackers until you calibrate again, and checks them once, the first time you stand. |
-| **Fix their height too** (**New**) | Trackers that are all a bit too high or too low, like feet that float or sink into the floor, after your headset slept or SteamVR restarted. The two checks above also compare how far your trackers are below your head while you stand straight. If they're about an inch too low, or two inches too high, they get moved up or down once. Off by default. |
-| **Fix a big turn when you take a few steps** (**New**) | Trackers that are turned around you, like feet that point the wrong way, because your headset started in a room it doesn't recognize. Walk two or three steps and back with your trackers on. Your headset and your trackers cross the room together, and that shows how far they're turned. If it's about 12 degrees or more, they get turned back once. It only listens for ten minutes after SteamVR starts or your headset wakes up. Off by default. |
+| **Fix their height too** (**New**) | Trackers that are all a bit too high or too low, like feet that float or sink into the floor, after your headset slept or SteamVR restarted. The two checks above also compare how far your trackers are below your head while you stand straight. If they're about an inch too low, or two inches too high, they get moved up or down once. It can sometimes get this wrong and move trackers that were fine. If that happens, turn it off and calibrate again. |
+| **Fix a big turn when you take a few steps** (**New**) | Trackers that are turned around you, like feet that point the wrong way, because your headset started in a room it doesn't recognize. Walk two or three steps and back with your trackers on. Your headset and your trackers cross the room together, and that shows how far they're turned. If it's about 12 degrees or more, they get turned back once. It only listens for ten minutes after SteamVR starts or your headset wakes up. |
 | **Fix them yourself with a T-pose** (**New**) | Trackers you can see are off. Stand upright, look straight ahead and hold a T-pose for about three seconds. If they're about 3 inches or more off, they move back at once, sideways and in height. It only listens for five minutes after something that can move your trackers, like walking back in, putting your headset on, or SteamVR starting. Missed it? Step out and back in. This is the least proven one: on recordings it once moved trackers about 3.5 inches when we couldn't tell whether they were off. Off by default. |
+| **Fix them yourself by touching them** (**New**) | Trackers you can see are off. Hold your controllers against your waist tracker, one on each side, and keep them still for about three seconds. Or hold one on top of each foot tracker, left on left and right on right, for about two seconds. Your headset knows where your controllers are and your base stations know where your trackers are, so while they touch, the gap between them is how far off they are. If that's about 2 inches or more, they all move back at once, wherever you are: standing, sitting or lying down. It fixes them sideways, height only from about 4 inches, and not turn. It does nothing when they're more than a foot off. It only works with controllers that your headset tracks itself, so it does nothing with Index controllers. |
 | **Undo jumps when the headset loses its place** (**New**) | All your trackers ending up in the wrong place, like below the floor, after your headset loses track of the room for a moment. They get moved back by exactly as much as the room jumped, and you don't have to do anything. Resetting your floor or your room yourself doesn't set it off. |
 | **Restart a tracker that comes back below the floor** (**New**) | One tracker ending up below the floor after you walk out of your base stations' view and back, while the others are fine. After about 10 seconds, SteamVR works out again where it is. That tracker is gone for about 12 seconds and comes back by itself. It can't tell when a tracker is wrong but above the floor, does nothing when several are below it, and only works on Windows. |
 
-The first time you open it, it asks whether you want to turn these on.
+The first time you open it, it tells you that these are on, and you can turn them all off right there. The two T-pose ones are off. You can turn those on yourself, on the **Tracking Fixes** page. If you were already using continuous calibration, they all stay off.
 
-That leaves out the three that say "Off by default" above. Turn those on yourself, on the **Tracking Fixes** page.
+**Updating from an older beta?** Your switches stay the way you had them, and new ones stay off until you turn them on, on the same page. If you had the T-pose after a walk-out turned on in beta 5, you get the two checks that replaced it: **Fix the trackers after a walk-out** and **Remember how you wear them**. They don't need a T-pose.
 
-**Updating from an older beta?** New switches stay off until you turn them on, on the same page. If you had the T-pose after a walk-out turned on in beta 5, you get the two checks that replaced it: **Fix the trackers after a walk-out** and **Remember how you wear them**. They don't need a T-pose.
-
-The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up. Some headsets don't share theirs with SteamVR. On those, the sleep fix can use the T-pose instead. The restart fix can't work there, but **Remember how you wear them** checks them once after SteamVR starts, and moves them back if they're all off to one side.
+The sleep and restart fixes work by comparing your room boundary with how it was before, so you need a room boundary set up. Some headsets don't share theirs with SteamVR. On those, the sleep fix can use the T-pose instead, if you turn that on. The restart fix can't work there, but **Remember how you wear them** checks them once after SteamVR starts, and moves them back if they're all off to one side.
 
 ### Index controllers with a Steam Frame
 
@@ -102,7 +103,7 @@ The sleep and restart fixes work by comparing your room boundary with how it was
 | **Index system button** | The system button doing nothing. Tap it to open or close the SteamVR menu. |
 | **Index pointer for your desktops** | Not being able to point at anything in the SteamVR menu. Open one of your desktops there, point at it and pull the trigger to click, or hold it to drag. |
 
-These turn on by themselves the first time you use Index controllers with a Steam Frame, and it tells you when they do. They do nothing with other headsets.
+These turn on by themselves the first time you use Index controllers with a Steam Frame, and it tells you when they do. Without Index controllers they stay off, and they do nothing with other headsets.
 
 The pointer moves your Windows mouse. It only works on your desktops, not on the menu buttons around them, because the headset draws those.
 

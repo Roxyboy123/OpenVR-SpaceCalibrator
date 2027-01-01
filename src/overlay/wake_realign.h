@@ -18,6 +18,7 @@
 
 #include <deque>
 #include <array>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <string>
@@ -41,10 +42,18 @@ struct Snapshot {
     std::optional<Eigen::Vector3d> leftHandWithTrackers;
     std::optional<Eigen::Vector3d> rightHandWithTrackers;
     std::map<std::string, Pose> trackers; // by serial, only the ones that are tracking
+    // For touching the trackers on top, from the poses that SteamVR shows. The ones above leave out what the driver adds
+    // last, and for some trackers that turns them upside down
+    std::optional<Eigen::Vector3d> leftHandShown;
+    std::optional<Eigen::Vector3d> rightHandShown;
+    std::map<std::string, Eigen::Vector3d> trackerTops; // see topOf
     std::vector<Eigen::Vector3d> room; // corners of the room boundary, empty if there is none
     uint64_t roomMap = 0; // which map of the room the headset is using, 0 if unknown
     std::optional<Pose> standing; // from the headset's own space to the one with the floor at zero
 };
+
+// Where the middle of a controller is that's held on top of this tracker, from the pose that SteamVR shows
+Eigen::Vector3d topOf(const Pose& shown);
 
 // p' = turn about the vertical * p + shift
 struct Correction {
@@ -56,6 +65,15 @@ struct Correction {
     [[nodiscard]] Correction inverse() const { return { -turn, -(rotation().conjugate() * shift) }; }
     [[nodiscard]] Correction after(const Correction& first) const { return { turn + first.turn, rotation() * first.shift + shift }; }
 };
+
+// Whether SteamVR's event for a device going to sleep or waking up is about the headset, by the event's device number.
+// Every device gets those, and one that's only lying around unused says nothing about where the headset is. An event
+// that doesn't name a device still counts, as missing a real sleep would leave the trackers off
+constexpr bool isHeadsetSleep(uint32_t device)
+{
+    constexpr uint32_t k_HEADSET = 0, k_MAX_DEVICES = 64; // the same as in openvr.h
+    return device == k_HEADSET || device >= k_MAX_DEVICES;
+}
 
 // SteamVR can report a boundary whose corners are all in one spot, which says nothing about the room
 [[nodiscard]] bool hasSize(const std::vector<Eigen::Vector3d>& room);
@@ -90,6 +108,8 @@ enum class Event {
     PoseNotNeeded, // the user held a T-pose, but they are about right
     JumpUndone, // the headset found its place again and the room jumped with it, moved them by as much
     WalkTurnRealigned, // turned them after a few steps showed that they were turned by a lot
+    TouchRealigned, // moved them to where the user touched them with the controllers
+    TouchNotNeeded, // the user touched them, but they are about right
 };
 
 class Realigner {
@@ -105,6 +125,7 @@ public:
         bool manualPose = false; // when the user holds a T-pose, for a while after the trackers could have come off
         bool undoJumps = false; // when the headset loses its place while awake
         bool turnFromWalk = false; // a big turn, from the first few steps after a start or a sleep
+        bool touch = false; // when the user touches them with both controllers
     };
     Options options;
 
@@ -141,6 +162,13 @@ public:
     [[nodiscard]] bool needsRoom() const { return m_state == State::Asleep || m_state == State::WaitingForPose || !std::isnan(m_headLostSince); }
     // the last sleep or restart ended with CannotTell
     [[nodiscard]] bool gaveUp() const { return m_gaveUp; }
+    // How far the trackers were from where the controllers touched them, and on what. For the log
+    struct Touch {
+        bool feet = false; // one controller on each foot, or both on the waist
+        Eigen::Vector3d shift = Eigen::Vector3d::Zero();
+        double apart = 0.0; // the controllers
+    };
+    [[nodiscard]] const Touch& lastTouch() const { return m_lastTouch; }
     // what happened in the last update
     [[nodiscard]] Event lastEvent() const { return m_event; }
     [[nodiscard]] double wantedUpdateInterval() const;
@@ -199,9 +227,18 @@ private:
     std::optional<Correction> refine(const Snapshot& now);
     // how the room moved over the sleep, if the boundary is still the same shape
     [[nodiscard]] std::optional<Correction> compareRooms(const Snapshot& now) const;
+    [[nodiscard]] std::optional<Correction> compareRooms(const std::vector<Eigen::Vector3d>& old, const Snapshot& now) const;
     // whether the trackers would be about where this person wears them. nothing if it can't tell right now
     [[nodiscard]] std::optional<bool> looksWorn(const Snapshot& now, const Correction& c) const;
     std::optional<Correction> updateRoom(const Snapshot& now);
+    // The user can recenter before the trackers are on. A headset that draws a circle around the user draws a new one
+    // then, and that says nothing about the map. So the circle from before the sleep or restart goes along with the new
+    // one, by what the two had in common until then. Returns whether it's still finding out what happened
+    [[nodiscard]] bool followRecenter(const Snapshot& now, std::optional<Correction>& move);
+    // That only holds if nobody had recentered while the trackers or the app were off, and the boundary can't tell.
+    // The trackers can, once they're worn: one of the two answers puts them nearer to the body. Nothing while it's unclear
+    [[nodiscard]] std::optional<Correction> pickAfterRecenter(const Snapshot& now, const Correction& followed);
+    void forgetStaleRoom();
     // The headset can come back from a walk-out with its map a few inches off, and nothing says so. So compare the
     // first 20 seconds of standing with how the trackers were worn before. Same after a restart, with the last run.
     std::optional<Correction> checkAfterWalkOut(const Snapshot& now);
@@ -241,6 +278,13 @@ private:
     // tell by how much, as the head turns on the neck. A few steps can: the head and the trackers cross the room
     // together, and the two paths only fit one way round. That works however the trackers are worn or carried.
     std::optional<Correction> turnFromWalk(const Snapshot& now);
+    // The controllers are where the headset sees them, and the trackers are where the base stations see them. While they
+    // touch, both are in the same spot, so what's between them is how far the trackers are off. That needs no pose and
+    // nothing learned about the body, other than which trackers are the waist and the feet. With one controller on either
+    // side of the waist, their size cancels out. On the feet they go on top, as that's easier to reach and to hold, and
+    // there the size is known.
+    std::optional<Correction> touch(const Snapshot& now);
+    void findTouchable();
     void startRefining(const Snapshot& now, const Eigen::Vector3d& pivot);
 
     State m_state = State::Learning;
@@ -260,6 +304,11 @@ private:
     bool m_gaveUp = false;
     std::optional<Correction> m_roomMove; // seen since m_roomMoveSince
     double m_roomMoveSince = NAN;
+    std::optional<Correction> m_moveBeforeRecenter; // what it had settled on when the standing zero moved at m_recenteredAt
+    double m_recenteredAt = NAN;
+    std::vector<Eigen::Vector3d> m_roomIfStale; // m_room as it was before it followed a recenter
+    double m_staleCloser = 0.0; // by how much that one puts the trackers nearer to the body, summed up
+    int m_staleSamples = 0;
     int m_roomAgrees = 0;
     int m_roomDisagrees = 0;
     double m_roomUnknownSince = NAN; // only the boundary could tell, but it isn't the one from before
@@ -314,6 +363,19 @@ private:
     std::deque<Step> m_steps; // the last few seconds
     bool m_walkArmed = false; // listen from the next moment the head and the trackers are there
     double m_walkUntil = NAN;
+
+    // touching them
+    struct Touching {
+        double time = 0.0;
+        std::array<Eigen::Vector3d, 2> hands; // from the tracker. hardly changes while they touch, however far it's off
+        std::array<Eigen::Vector3d, 2> inRoom;
+        Touch touch;
+    };
+    std::deque<Touching> m_touching;
+    std::string m_waist; // serials, empty if unknown
+    std::array<std::string, 2> m_feet;
+    std::optional<Eigen::Vector3d> m_touchedApart; // from one hand to the other in the last touch, until they let go
+    Touch m_lastTouch;
 
     // refining, relative to the calibration right after the T-pose. turns happen around the pivot
     double m_refineStart = NAN;

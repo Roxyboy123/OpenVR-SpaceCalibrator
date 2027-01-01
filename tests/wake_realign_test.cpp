@@ -46,7 +46,10 @@ struct Person {
     bool otherControllers = false; // held ones are tracked like the trackers, the headset's own lie on a table
     double headTurn = 0.0;
     double lookDown = 0.0;
+    enum { Free, Waist, Feet, FeetSides, Belly, PutDown } touching = Free; // where the hands are
+    Eigen::Vector3d aim = Eigen::Vector3d::Zero(); // how far off the middle they touch
     bool moving = true;
+    Eigen::Vector3d place = Eigen::Vector3d::Zero(); // where in the room they are
     bool headTracking = true;
     std::optional<Pose> standing; // from the headset's own space to the one with the floor at zero, if it says
     Event last = Event::None;
@@ -58,7 +61,7 @@ struct Person {
         for (const double end = time + seconds; time < end; time += 0.1) {
             const double walk = moving ? time : 0.0;
             const Eigen::Quaterniond facing = yaw(0.8 * std::sin(0.13 * walk));
-            const Eigen::Vector3d base(0.7 * std::sin(0.05 * walk), floor, 0.5 * std::cos(0.07 * walk));
+            const Eigen::Vector3d base = place + Eigen::Vector3d(0.7 * std::sin(0.05 * walk), floor, 0.5 * std::cos(0.07 * walk));
             Snapshot s;
             s.time = time;
             s.floor = floor + floorOffset;
@@ -87,7 +90,10 @@ struct Person {
             const double step = moving ? 0.1 * std::sin(1.1 * walk) : 0.0;
             const auto wear = [&](const char* name, Eigen::Vector3d offset, double turned) {
                 const Correction all = applied.after(drift);
-                s.trackers[name] = { all.rotation() * facing * yaw(turned), all.apply(base + facing * offset) };
+                // on the feet the screw side is down, against a slope
+                const bool foot = offset.y() < 0.3 || (lyingDown && offset.z() > 1.0);
+                const Eigen::Quaterniond strapped(foot ? Eigen::AngleAxisd(0.6 + 0.5 * EIGEN_PI, Eigen::Vector3d::UnitX()) : Eigen::AngleAxisd::Identity());
+                s.trackers[name] = { all.rotation() * facing * yaw(turned) * strapped, all.apply(base + facing * offset) };
             };
             const double hips = lyingDown ? 0.5 : 0.95 - sit;
             const Eigen::Vector3d legs = lyingDown ? Eigen::Vector3d(0.0, 0.4, 1.2) : lean;
@@ -116,6 +122,28 @@ struct Person {
                 s.trackers.erase("left");
                 s.trackers.erase("right");
             }
+            for (const auto& [name, pose] : s.trackers)
+                s.trackerTops[name] = topOf(pose);
+            if (touching != Free) {
+                // where things really are, whatever the trackers say
+                const auto real = [&](const char* name) { return applied.after(drift).inverse().apply(s.trackers[name].pos); };
+                const Eigen::Vector3d side = facing * Eigen::Vector3d(0.1, 0.0, 0.0), front = facing * Eigen::Vector3d(0.0, 0.0, -0.1);
+                const auto top = [&](const char* name) -> Eigen::Vector3d { return applied.after(drift).inverse().rotation() * s.trackers[name].rot * Eigen::Vector3d(0.0, 0.0, -0.07); };
+                const Eigen::Vector3d shake = touching == PutDown ? Eigen::Vector3d::Zero() : Eigen::Vector3d(0.002 * std::sin(9.0 * time), 0.002 * std::cos(7.0 * time), 0.0);
+                const bool onFeet = touching == Feet || touching == FeetSides || touching == PutDown;
+                s.leftHand = real(onFeet ? "left" : "waist") + (onFeet && touching != FeetSides ? top("left") : Eigen::Vector3d(-side)) + aim + shake;
+                s.rightHand = real(onFeet ? "right" : "waist") + (onFeet && touching != FeetSides ? top("right") : side) + aim + shake;
+                if (touching == Belly) {
+                    *s.leftHand += 2.4 * front;
+                    *s.rightHand += 2.4 * front;
+                }
+                if (s.head)
+                    s.head->rot = facing * yaw(lyingDown ? EIGEN_PI : 0.0) * Eigen::Quaterniond(Eigen::AngleAxisd(-1.0, Eigen::Vector3d::UnitX()));
+            }
+            s.leftHandShown = s.leftHand;
+            s.rightHandShown = s.rightHand;
+            for (auto& [name, pose] : s.trackers) // like with a Vive Tracker
+                pose.rot = pose.rot * Eigen::Quaterniond(Eigen::AngleAxisd(name == "waist" ? 0.0 : EIGEN_PI, Eigen::Vector3d::UnitX()));
             const Eigen::Vector3d waist = s.trackers["waist"].pos;
             if (!trackersOn)
                 s.trackers.clear();
@@ -996,6 +1024,86 @@ int main()
         };
         check(drawn(1).corrections == 1, "restart: a circle around the user is as good as any boundary in the same map");
         check(drawn(2).corrections == 0 && drawn(2).realigner.state() == State::Learning, "restart: a new circle in a new map isn't the old one");
+
+        // recentering draws a new circle around the user. before the trackers are on, that must not pass for the map
+        const auto recentered = [&](bool afterSleep, bool headsetJumps) {
+            Person p;
+            p.roomMap = 1;
+            p.moving = false;
+            p.standing = Pose {};
+            const Correction map { 1.9, { 0.4, 0.05, -0.6 } };
+            p.room = circle;
+            if (afterSleep) {
+                p.run(300);
+                p.trackersOn = false;
+                p.sleep(map);
+            } else {
+                p.realigner.startFrom(circle, 1);
+                p.trackersOn = false;
+                p.drift = map.inverse();
+                p.floor = map.shift.y();
+                for (auto& corner : p.room)
+                    corner = map.apply(corner);
+            }
+            p.run(8);
+            // the same for the boundary, but if the headset found another place, then the trackers are off by that too
+            const Correction moved { 0.18, { 0.9, 0.0, 0.7 } };
+            for (auto& corner : p.room)
+                corner = moved.apply(corner);
+            p.standing->pos = { 0.3, -0.03, 0.2 };
+            p.standing->rot = yaw(2.1);
+            if (headsetJumps) {
+                p.place = moved.shift;
+                p.drift = p.drift.after(moved.inverse());
+            }
+            p.run(40);
+            check(p.corrections == 0, "recentered: waits for the trackers");
+            p.trackersOn = true;
+            p.run(10);
+            return p;
+        };
+        for (const bool afterSleep : { false, true }) {
+            const Person p = recentered(afterSleep, false);
+            check(p.corrections == 1 && p.last == Event::RoomRealigned && p.error() < 0.001, afterSleep ? "recentered: after a sleep, trackers go where they belong" : "recentered: after a restart, trackers go where they belong");
+        }
+        const Person jumped = recentered(false, true);
+        check(jumped.corrections == 1 && jumped.last == Event::RoomRealigned && jumped.error() < 0.001, "recentered: a map that really moved is still followed");
+
+        // the circle it starts with can already be another one, from recentering while the trackers or the app were off.
+        // then going along with the last recenter is wrong, and only the trackers can tell
+        const auto recenteredBefore = [&](bool takenOffFirst) {
+            Person p;
+            p.roomMap = 1;
+            p.moving = false;
+            p.standing = Pose {};
+            p.trackersOn = false;
+            p.realigner.startFrom(circle, 1);
+            const Correction map { 1.9, { 0.4, 0.05, -0.6 } }, elsewhere { 0.1, { 0.1, 0.0, 0.45 } };
+            p.drift = map.inverse();
+            p.floor = map.shift.y();
+            for (const auto& corner : circle)
+                p.room.push_back(elsewhere.apply(map.apply(corner)));
+            p.run(14);
+            for (size_t i = 0; i < circle.size(); i++)
+                p.room[i] = map.apply(circle[i]);
+            p.standing->pos = { 0.1, -0.03, 0.45 };
+            p.run(30);
+            p.trackersOn = true;
+            if (takenOffFirst) {
+                p.place = { 2.5, 0.0, 1.5 }; // nobody is near them yet
+                p.takenOff = true;
+                p.run(20);
+                check(p.corrections == 0, "recentered before: waits until the trackers are worn");
+                p.place = Eigen::Vector3d::Zero();
+                p.takenOff = false;
+            }
+            p.run(15);
+            return p;
+        };
+        for (const bool takenOffFirst : { false, true }) {
+            const Person p = recenteredBefore(takenOffFirst);
+            check(p.corrections == 1 && p.last == Event::RoomRealigned && p.error() < 0.001, takenOffFirst ? "recentered before: right once they're worn" : "recentered before: the trackers tell which circle is the old one");
+        }
         boundary.realigner.reset();
         check(boundary.realigner.worn().trackers.empty(), "last run: a new calibration forgets it");
     }
@@ -1271,6 +1379,163 @@ int main()
                 step(restarted, t, 0.0, true);
             check(corrections == 0 && std::abs(std::remainder(applied.after(drift).turn, 2.0 * EIGEN_PI)) < 1.0 * deg, "a few steps, fix after a sleep off: and the next restart doesn't turn them again");
         }
+    }
+
+    // someone switches to other controllers, and the headset's own go to sleep unused a few minutes later. Only the
+    // headset's own sleep matters
+    {
+        const auto event = [](Person& p, uint32_t device) {
+            if (isHeadsetSleep(device))
+                p.realigner.onSleep();
+        };
+        Person p; // no boundary, as with a headset that doesn't share it
+        p.run(300);
+        event(p, 1);
+        event(p, 2);
+        p.run(5);
+        check(p.realigner.state() == State::Learning && p.last == Event::None, "unused controllers fall asleep: doesn't wait for a T-pose");
+        event(p, 2);
+        p.run(60);
+        check(p.realigner.state() == State::Learning && p.corrections == 0, "unused controllers wake up: nothing happens");
+        event(p, 0);
+        p.run(5);
+        check(p.realigner.state() == State::WaitingForPose, "the headset itself sleeps: waits for a T-pose");
+
+        Person unnamed;
+        unnamed.run(300);
+        event(unnamed, 0xFFFFFFFF);
+        unnamed.run(5);
+        check(unnamed.realigner.state() == State::WaitingForPose, "a sleep that doesn't say whose: treated as the headset's");
+        check(isHeadsetSleep(64) && !isHeadsetSleep(63), "a sleep that doesn't say whose: any number no device can have");
+    }
+
+    // touching them with the controllers
+    {
+        const auto worn = [](bool on = true) {
+            Person p;
+            p.realigner.options = { .afterSleep = false, .afterRestart = false, .tPose = false, .touch = on };
+            p.run(120);
+            p.last = Event::None;
+            p.moving = false;
+            return p;
+        };
+        const auto left = [](const Person& p) { return p.applied.after(p.drift).shift; };
+        const Eigen::Vector3d slide(0.14, 0.0, -0.07);
+
+        for (const auto where : { Person::Waist, Person::Feet }) {
+            Person p = worn();
+            p.drift.shift = slide;
+            if (where == Person::Feet)
+                p.sit = 0.8; // bending down
+            p.touching = where;
+            p.run(where == Person::Feet ? 1.5 : 2.5);
+            check(p.corrections == 0, "touch: not before they're held");
+            p.run(1.5);
+            check(p.corrections == 1 && p.last == Event::TouchRealigned && left(p).norm() < 0.01, where == Person::Feet ? "touch both feet: moves them back" : "touch the waist: moves them back");
+            check(p.realigner.lastTouch().feet == (where == Person::Feet), "touch: knows which ones");
+            p.last = Event::None;
+            p.run(20);
+            check(p.corrections == 1 && p.last == Event::None, "touch: only once while they're held");
+            p.touching = Person::Free;
+            p.run(2);
+            p.touching = where;
+            p.run(4);
+            check(p.corrections == 1 && p.last == Event::TouchNotNeeded, "touch again: they're fine");
+
+            // and nothing it learned while they were off moves them again
+            p.touching = Person::Free;
+            p.sit = 0.0;
+            p.moving = true;
+            p.realigner.options.afterWalkOut = true;
+            p.run(200);
+            p.trackersOn = false;
+            p.run(10);
+            p.trackersOn = true;
+            p.run(120);
+            check(p.corrections == 1, "touch: the check after a walk-out agrees");
+        }
+
+        Person off = worn(false);
+        off.drift.shift = slide;
+        off.touching = Person::Waist;
+        off.run(10);
+        check(off.corrections == 0 && off.last == Event::None, "touch switched off: nothing");
+
+        Person lying = worn();
+        lying.lyingDown = true;
+        lying.drift.shift = slide;
+        lying.touching = Person::Waist;
+        lying.run(4);
+        check(lying.corrections == 1 && left(lying).norm() < 0.01, "touch the waist lying down: moves them back");
+
+        Person aimed = worn();
+        aimed.touching = Person::Waist;
+        aimed.aim = { 0.03, 0.08, 0.02 };
+        aimed.run(4);
+        check(aimed.corrections == 0 && aimed.last == Event::TouchNotNeeded, "touch good ones a bit off the middle: leaves them alone");
+
+        Person low = worn();
+        low.drift.shift = { 0.0, -0.2, 0.0 };
+        low.touching = Person::Waist;
+        low.run(4);
+        low.touching = Person::Free;
+        low.run(1);
+        low.touching = Person::Waist;
+        low.sit = 0.3;
+        low.run(4);
+        check(low.corrections == 1 && left(low).norm() < 0.01, "touch when they're far too low: moves them up, also when standing says so first");
+
+        Person sides = worn();
+        sides.sit = 0.8;
+        sides.touching = Person::FeetSides;
+        sides.run(10);
+        check(sides.corrections == 0 && sides.last == Event::None, "feet touched on the outer sides instead of on top: nothing moves");
+
+        Person lyingFeet = worn();
+        lyingFeet.lyingDown = true;
+        lyingFeet.drift.shift = slide;
+        lyingFeet.touching = Person::Feet;
+        lyingFeet.run(3);
+        check(lyingFeet.corrections == 1 && left(lyingFeet).norm() < 0.01, "touch both feet lying down: moves them back");
+
+        Person belly = worn();
+        belly.touching = Person::Belly;
+        belly.run(10);
+        check(belly.corrections == 0, "hands still in front of the belly: nothing moves");
+
+        Person down = worn();
+        down.drift.shift = slide;
+        down.sit = 0.8;
+        down.touching = Person::PutDown;
+        down.run(10);
+        check(down.corrections == 0, "everything lies on the floor side by side: nothing moves");
+
+        Person base = worn();
+        base.drift.shift = slide;
+        base.otherControllers = true;
+        base.run(10);
+        check(base.corrections == 0 && base.last == Event::None, "controllers tracked like the trackers: nothing");
+
+        // after a sleep, before the boundary is back. it can still come, and then it has to end up in the same place
+        Person slept;
+        slept.realigner.options = { .afterRestart = false, .touch = true };
+        slept.room = { { -1.5, 0, -1 }, { -1.5, 0, 1 }, { 1.2, 0, 1.3 }, { 1.5, 0, -1 } };
+        slept.run(120);
+        slept.realigner.onSleep();
+        const auto before = slept.room;
+        slept.drift = { 0.0, slide };
+        slept.room.clear();
+        slept.moving = false;
+        slept.touching = Person::Waist;
+        slept.aim = { 0.0, 0.0, 0.03 };
+        slept.run(8);
+        check(slept.corrections == 1 && slept.last == Event::TouchRealigned && left(slept).norm() < 0.04, "touch after a sleep without a boundary: moves them back");
+        slept.touching = Person::Free;
+        // the headset's own space moved the other way compared with the trackers
+        for (const auto& corner : before)
+            slept.room.push_back(corner - slide);
+        slept.run(10);
+        check(slept.realigner.state() == State::Learning && left(slept).norm() < 0.01, "touch after a sleep, then the boundary comes back: ends up exactly right");
     }
 
     std::printf("%d failed\n", failures);

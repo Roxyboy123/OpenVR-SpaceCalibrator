@@ -1645,6 +1645,7 @@ void TrackingSystemCalibration::realignTick(const double currentTime, const wake
         .manualPose = realignManualTPose,
         .undoJumps = undoHeadsetJumps,
         .turnFromWalk = realignTurnFromWalk,
+        .touch = realignWithTouch,
     };
     if (!restartStuckTrackers || !canRealign())
         stuckTrackers.reset();
@@ -1685,24 +1686,32 @@ void TrackingSystemCalibration::realignTick(const double currentTime, const wake
         if (!device.bIsConnected)
             continue;
         const bool isTarget = device.szTrackingSystemId == targetDevice.trackingSystem;
-        if (i == vr::k_unTrackedDeviceIndex_Hmd) {
+        const auto shown = [&pose] { // with what the driver adds last, like SteamVR does
             const Pose_t p(pose);
             const auto& q = pose.qDriverFromHeadRotation;
             const auto& v = pose.vecDriverFromHeadTranslation;
-            now.head = wake::Pose { Eigen::Quaterniond(p.rot) * Eigen::Quaterniond(q.w, q.x, q.y, q.z), p.trans + p.rot * Eigen::Vector3d(v[0], v[1], v[2]) };
+            return wake::Pose { Eigen::Quaterniond(p.rot) * Eigen::Quaterniond(q.w, q.x, q.y, q.z), p.trans + p.rot * Eigen::Vector3d(v[0], v[1], v[2]) };
+        };
+        if (i == vr::k_unTrackedDeviceIndex_Hmd) {
+            now.head = shown();
         } else if (device.eDeviceClass == vr::TrackedDeviceClass_Controller && !isTarget) {
-            if (device.eControllerRole == vr::TrackedControllerRole_LeftHand)
+            if (device.eControllerRole == vr::TrackedControllerRole_LeftHand) {
                 now.leftHand = Pose_t(pose).trans;
-            else if (device.eControllerRole == vr::TrackedControllerRole_RightHand)
+                now.leftHandShown = shown().pos;
+            } else if (device.eControllerRole == vr::TrackedControllerRole_RightHand) {
                 now.rightHand = Pose_t(pose).trans;
+                now.rightHandShown = shown().pos;
+            }
         } else if (isTarget && (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker || device.eDeviceClass == vr::TrackedDeviceClass_Controller)) {
             if (!stations.empty())
                 station_hold::holdPose(pose, stations.data(), stations.size());
             const Pose_t p(pose);
             const wake::Pose calibrated { calibratedRotation * Eigen::Quaterniond(p.rot), calibratedRotation * (calibratedScale * p.trans) + calibratedTranslation };
-            if (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker)
+            if (device.eDeviceClass == vr::TrackedDeviceClass_GenericTracker) {
                 now.trackers[device.szSerial] = calibrated;
-            else if (device.eControllerRole == vr::TrackedControllerRole_LeftHand)
+                const wake::Pose s = shown();
+                now.trackerTops[device.szSerial] = wake::topOf({ calibratedRotation * s.rot, calibratedRotation * (calibratedScale * s.pos) + calibratedTranslation });
+            } else if (device.eControllerRole == vr::TrackedControllerRole_LeftHand)
                 now.leftHandWithTrackers = calibrated.pos;
             else if (device.eControllerRole == vr::TrackedControllerRole_RightHand)
                 now.rightHandWithTrackers = calibrated.pos;
@@ -1905,13 +1914,25 @@ void CalibrationManager::updateRealignment(const double currentTime)
             what = "walk_turn_realigned";
             m_realignBuzzUntil = currentTime + 0.5;
             break;
+        case wake::Event::TouchRealigned:
+            what = "touch_realigned";
+            m_realignBuzzUntil = currentTime + 0.5;
+            break;
+        case wake::Event::TouchNotNeeded:
+            what = "touch_trackers_fine";
+            m_realignBuzzUntil = currentTime + 0.15;
+            break;
         default:
             continue;
         }
         LOG_CALIB_INFO("Realign: {}", what);
+        if (calibration.realigner.lastEvent() == wake::Event::TouchRealigned || calibration.realigner.lastEvent() == wake::Event::TouchNotNeeded) {
+            const auto& touch = calibration.realigner.lastTouch();
+            LOG_CALIB_INFO("Touched the {}: they were ({:.3f} {:.3f} {:.3f}) m off, the controllers {:.3f} m apart", touch.feet ? "feet" : "waist", touch.shift.x(), touch.shift.y(), touch.shift.z(), touch.apart);
+        }
         if (auto* pReentryLogger = reentry::ReentryLogger::getInstance())
             pReentryLogger->noteEvent("realign", what);
-        if (calibration.realigner.lastEvent() == wake::Event::RoomRealigned || calibration.realigner.lastEvent() == wake::Event::Realigned || calibration.realigner.lastEvent() == wake::Event::Refined || calibration.realigner.lastEvent() == wake::Event::WalkOutRealigned || calibration.realigner.lastEvent() == wake::Event::PoseRealigned || calibration.realigner.lastEvent() == wake::Event::JumpUndone || calibration.realigner.lastEvent() == wake::Event::WalkTurnRealigned)
+        if (calibration.realigner.lastEvent() == wake::Event::RoomRealigned || calibration.realigner.lastEvent() == wake::Event::Realigned || calibration.realigner.lastEvent() == wake::Event::Refined || calibration.realigner.lastEvent() == wake::Event::WalkOutRealigned || calibration.realigner.lastEvent() == wake::Event::PoseRealigned || calibration.realigner.lastEvent() == wake::Event::JumpUndone || calibration.realigner.lastEvent() == wake::Event::WalkTurnRealigned || calibration.realigner.lastEvent() == wake::Event::TouchRealigned)
             calibration.m_realignNeedsSave = true;
     }
 }
@@ -2137,6 +2158,7 @@ bool CalibrationManager::loadConfig()
         this->m_calibrations[i].realignManualTPose = pConfig->calibrations[i].realign_manual_t_pose;
         this->m_calibrations[i].realignHeight = pConfig->calibrations[i].realign_height;
         this->m_calibrations[i].realignTurnFromWalk = pConfig->calibrations[i].realign_turn_from_walk;
+        this->m_calibrations[i].realignWithTouch = pConfig->calibrations[i].realign_with_touch;
         this->m_calibrations[i].rememberWornTrackers = pConfig->calibrations[i].remember_worn_trackers.value_or(pConfig->calibrations[i].realign_any_time_t_pose);
         this->m_calibrations[i].undoHeadsetJumps = pConfig->calibrations[i].undo_headset_jumps;
         this->m_calibrations[i].restartStuckTrackers = pConfig->calibrations[i].restart_stuck_trackers;
@@ -2228,6 +2250,7 @@ void CalibrationManager::saveConfig() const
         pConfig->calibrations[i].realign_manual_t_pose = this->m_calibrations[i].realignManualTPose;
         pConfig->calibrations[i].realign_height = this->m_calibrations[i].realignHeight;
         pConfig->calibrations[i].realign_turn_from_walk = this->m_calibrations[i].realignTurnFromWalk;
+        pConfig->calibrations[i].realign_with_touch = this->m_calibrations[i].realignWithTouch;
         pConfig->calibrations[i].remember_worn_trackers = this->m_calibrations[i].rememberWornTrackers;
         pConfig->calibrations[i].undo_headset_jumps = this->m_calibrations[i].undoHeadsetJumps;
         pConfig->calibrations[i].restart_stuck_trackers = this->m_calibrations[i].restartStuckTrackers;

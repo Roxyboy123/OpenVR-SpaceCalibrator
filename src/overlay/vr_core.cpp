@@ -410,7 +410,9 @@ void VRState::updateVrState()
 
         case vr::EVREventType::VREvent_EnterStandbyMode:
         case vr::EVREventType::VREvent_LeaveStandbyMode:
-            CalibrationManager::getInstance()->onHeadsetSleepChanged();
+            // controllers and trackers go to sleep too
+            if (wake::isHeadsetSleep(vrEvent.trackedDeviceIndex))
+                CalibrationManager::getInstance()->onHeadsetSleepChanged();
             invalidateAllSamples();
             break;
         case vr::EVREventType::VREvent_WirelessDisconnect:

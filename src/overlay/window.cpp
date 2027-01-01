@@ -234,7 +234,7 @@ bool Window::CreateNativeWindow(renderer::GraphicsBackend gfxApi)
     ImGui::StyleColorsDark();
     SetupImGuiStyle();
 
-    // new users should see the question it asks first
+    // new users should see the notice about the tracking fixes first
     const auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
     if (pConfig->start_minimized && pConfig->experimental_offered)
         m_startupMinimizer.arm();

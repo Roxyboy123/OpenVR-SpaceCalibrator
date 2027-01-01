@@ -1674,10 +1674,11 @@ static void buildSelfHelpGuide(const bool open)
         { "Everything is off after the headset slept", "Put on your trackers or pick up your controllers, then stand upright for a few seconds. The controllers buzz when everything was moved back. Still off? Calibrate again. If it keeps happening, turn off \"Fix the trackers after the headset sleeps\"." },
         { "Everything is off or turned after SteamVR restarted", "Stand upright for a few seconds and wait for the buzz. If you redrew your room boundary, calibrate again. If it keeps happening, turn off \"Fix the trackers after SteamVR restarts\"." },
         { "Trackers drift or hop while you play", "Check that \"Hold base stations still\" is on and says that it's holding your base stations. If it says that it isn't working yet, do what it says there." },
-        { "Trackers are all off to one side after a walk-out or after SteamVR starts", "Stand upright and look ahead for about 30 seconds, and they get moved back. Turn a bit while you do. If that doesn't help, step out and back in and hold a T-pose, if you turned on \"Fix them yourself with a T-pose\", or calibrate again. If it moves them to the wrong place, turn off \"Fix the trackers after a walk-out\", or \"Remember how you wear them\" if it happened after SteamVR started." },
-        { "Trackers are all a bit too high or too low", "Turn on \"Fix their height too\". Then stand straight and look ahead for about 30 seconds after your headset wakes up or SteamVR starts. It only knows your height from after your last calibration, so if they were already off before you turned it on, calibrate once. If it moves them to the wrong height, turn it off." },
-        { "Trackers are turned around me, feet point the wrong way", "Your headset started in a room it didn't recognize. Turn on \"Fix a big turn when you take a few steps\". Then, within ten minutes after SteamVR starts or your headset wakes up, walk two or three steps and back with your trackers on, and wait for the buzz. If you missed the ten minutes, take your headset off for ten seconds and put it back on. If they're still off after that, calibrate again." },
+        { "Trackers are all off to one side after a walk-out or after SteamVR starts", "Stand upright and look ahead for about 30 seconds, and they get moved back. Turn a bit while you do. If that doesn't help, touch your waist tracker on both sides with your controllers, or step out and back in and hold a T-pose, if you turned on \"Fix them yourself with a T-pose\". Or calibrate again. If it moves them to the wrong place, turn off \"Fix the trackers after a walk-out\", or \"Remember how you wear them\" if it happened after SteamVR started." },
+        { "Trackers are all a bit too high or too low", "Check that \"Fix their height too\" is on. Then stand straight and look ahead for about 30 seconds after your headset wakes up or SteamVR starts. It only knows your height from after your last calibration, so if they were already off before you turned it on, calibrate once. If it moves them to the wrong height, turn it off." },
+        { "Trackers are turned around me, feet point the wrong way", "Your headset started in a room it didn't recognize. Check that \"Fix a big turn when you take a few steps\" is on. Then, within ten minutes after SteamVR starts or your headset wakes up, walk two or three steps and back with your trackers on, and wait for the buzz. If you missed the ten minutes, take your headset off for ten seconds and put it back on. If they're still off after that, calibrate again." },
         { "Trackers moved when I held my arms out", "Turn off \"Also fix them with a T-pose\" and \"Fix them yourself with a T-pose\", then calibrate again." },
+        { "Touching my trackers does nothing, or moves them to the wrong place", "Hold one controller against each side of your waist tracker, not both in front of it. Or put one on top of each foot tracker, not against its side. Keep them still for three seconds on your waist, or two on your feet. There's a long buzz when they were moved, and a short tick if they're about right. It can't work with Index controllers or others that your base stations track. If it keeps moving them to the wrong place, turn off \"Fix them yourself by touching them\" and calibrate again." },
         { "A calibration stops after 30 seconds", "A device isn't tracking, and the message says which one. Turn it on or move it into view, then calibrate again. Your previous calibration is kept." },
         { "Identify does nothing on a tracker", "Identify makes devices buzz, and trackers can't. To make a tracker's light blink, open Manage Trackers in SteamVR's settings and click Identify Tracker. Controllers do buzz." },
         { "The floor is too high or too low", "Adjust the floor height in your headset's play area settings. The tracking fixes don't change it." },
@@ -1755,8 +1756,13 @@ static void buildDebugReportCard()
     buildSelfHelpGuide(openGuide);
 }
 
-// asked once, as the experimental features are off by default
-static void buildExperimentalQuestion()
+static void turnOffTrackingFixes(TrackingSystemCalibration& c)
+{
+    c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = c.realignHeight = c.realignTurnFromWalk = c.realignManualTPose = c.realignWithTouch = c.rememberWornTrackers = c.undoHeadsetJumps = c.restartStuckTrackers = false;
+}
+
+// shown once, as ConfigurationManager::turnOnTrackingFixes turned them on
+static void buildTrackingFixesNotice()
 {
     auto* pConfig = ConfigurationManager::getInstance()->getConfiguration();
     auto* pManager = CalibrationManager::getInstance();
@@ -1768,21 +1774,17 @@ static void buildExperimentalQuestion()
     ImGui::SetNextWindowSize(ImVec2(560.0f, 0.0f), ImGuiCond_Always);
     if (!ImGui::BeginPopupModal(k_POPUP, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize))
         return;
-    ImGui::TextTitle("Turn on the experimental features?");
-    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps, SteamVR restarts, or you walk out and back in. They also tell you when a base station gets bumped.");
-    ImGui::TextWrappedDisabled("So far they've only been tested with a Steam Frame and Vive Trackers. They start working after your next calibration, and you can change each of them on the Tracking Fixes page.");
+    ImGui::TextTitle("The tracking fixes are on");
+    ImGui::TextWrapped("They keep your trackers lined up without continuous calibration: by holding the base stations still, and by moving the trackers back after your headset sleeps, SteamVR restarts, or you walk out and back in. They also tell you when a base station gets bumped. They start working after your next calibration.");
+    ImGui::TextWrappedDisabled("Please know that they've only been tested on one setup so far: a Steam Frame with Vive Trackers. Yours may behave differently. If one causes problems, you can turn off just that one on the Tracking Fixes page. To use continuous calibration, turn them all off.");
     ImGui::Spacing();
-    const bool yes = ImGui::Button("Turn them on");
+    const bool keep = ImGui::Button("Got it");
     ImGui::SameLine();
-    const bool no = ImGui::Button("Leave them off");
-    if (yes || no) {
-        if (yes) {
-            auto& c = pManager->getCalibration(0);
-            c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = c.rememberWornTrackers = c.undoHeadsetJumps = true;
-#if OS_WINDOWS
-            c.restartStuckTrackers = true;
-#endif
-            pConfig->warn_station_moves = true;
+    const bool off = ImGui::Button("Turn them off");
+    if (keep || off) {
+        if (off) {
+            turnOffTrackingFixes(pManager->getCalibration(0));
+            pConfig->warn_station_moves = false;
         }
         pConfig->experimental_offered = true;
         pManager->saveConfig();
@@ -1836,7 +1838,7 @@ static void buildTurnEverythingOff()
     auto& c = pManager->getCalibration(0);
     ImGui::BeginDisabled(c.isCalibrating());
     if (ImGui::Button("Turn everything off")) {
-        c.holdBaseStations = c.realignAfterSleep = c.realignAfterRestart = c.realignWithTPose = c.realignAnyTimeTPose = c.realignHeight = c.realignTurnFromWalk = c.realignManualTPose = c.rememberWornTrackers = c.undoHeadsetJumps = c.restartStuckTrackers = false;
+        turnOffTrackingFixes(c);
         pConfig->stop_stuck_calibrations = pConfig->ignore_boundary_reloads = pConfig->wait_for_late_devices = pConfig->start_minimized = pConfig->system_button_opens_menu = pConfig->desktop_pointer = pConfig->warn_station_moves = false;
         pConfig->auto_launch_set_up = pConfig->index_fixes_set_up = true;
         if (VRState::getInstance()->isAutoLaunchEnabled())
@@ -1872,7 +1874,7 @@ void page_extras(double currentTime)
         ImGui::BeginDisabled(c.isCalibrating());
         ImGui::BeginCard("extras_tracking");
         ImGui::TextHeading("Tracking (experimental)");
-        ImGui::TextWrappedDisabled("Only tested with a Steam Frame and Vive Trackers so far. If your trackers end up in the wrong place, turn these off and calibrate again.");
+        ImGui::TextWrappedDisabled("Only tested on one setup so far: a Steam Frame with Vive Trackers. If your trackers end up in the wrong place, turn these off and calibrate again.");
 
         if (ImGui::CheckboxWithDescription("Hold base stations still", &c.holdBaseStations, "This fixes trackers that drift or hop while you play. It happens because SteamVR keeps changing its mind about where your base stations are. This keeps them where they were when you calibrated. If you move a base station, calibrate again. It replaces the automatic playspace jump fix while it's on."))
             pManager->saveConfig();
@@ -1904,6 +1906,7 @@ void page_extras(double currentTime)
         ImGui::EndDisabled();
         changed |= ImGui::CheckboxWithDescription("Fix a big turn when you take a few steps", &c.realignTurnFromWalk, "This fixes trackers that are turned around you, like feet that point the wrong way or legs that go off to the side when you step forward. That happens when your headset starts in a room it doesn't recognize. Walk two or three steps in any direction and back, with your trackers on. Your headset and your trackers cross the room together, so the two paths show how far they're turned, and they get turned back once, to within about 2 degrees. It only listens for ten minutes after SteamVR starts or your headset wakes up, and it only acts on a turn of about 12 degrees or more. It works with any trackers, however you wear them. With \"Remember how you wear them\" on, it also puts them back in the right spot.");
         changed |= ImGui::CheckboxWithDescription("Fix them yourself with a T-pose", &c.realignManualTPose, "This is for when you can see that your trackers are off. Stand upright, look straight ahead, and hold a T-pose for about three seconds. If they're about 3 inches or more off, they get moved back at once. It only listens for five minutes after something that can move your trackers: walking back in, putting your headset on, SteamVR starting, or your room moving. If you missed that, step out of your base stations' view and back in. It needs a tracker on your waist or hip and one on each foot, and about two minutes of standing and moving around first. A T-pose you do for something else in that time, like calibrating in VRChat, counts too. It fixes them sideways and in height, not turn.");
+        changed |= ImGui::CheckboxWithDescription("Fix them yourself by touching them", &c.realignWithTouch, "This is for when you can see that your trackers are off. Hold your controllers against your waist tracker, one on its left side and one on its right side, and keep them still for about three seconds. Or use your feet: put the left controller on top of your left foot tracker and the right one on top of the right, both at once and with your feet a bit apart, for about two seconds. Go by where the trackers really are, not by where you see them in VR. It works standing, sitting or lying down, whenever you like. If your trackers are about 2 inches or more off, they all get moved back at once. It fixes them sideways, height only when that's about 4 inches or more off, and not turn. It doesn't do anything when they're more than a foot off. It needs controllers that your headset tracks itself: Index controllers are off by as much as the trackers are, so they can't tell. It also needs to know which trackers are your waist and feet, which takes about a minute of standing and moving around after you calibrate.");
         changed |= ImGui::CheckboxWithDescription("Undo jumps when the headset loses its place", &c.undoHeadsetJumps, "This fixes all your trackers ending up in the wrong place, like below the floor, after your headset loses track of the room for a moment, for example while you're in another room. When the headset jumps and SteamVR moves your room at the same time, your trackers get moved by exactly as much. You don't have to do anything. Resetting your floor or your room yourself doesn't set it off.");
 #if OS_WINDOWS
         changed |= ImGui::CheckboxWithDescription("Restart a tracker that comes back below the floor", &c.restartStuckTrackers, "This fixes one tracker ending up below the floor after you walk out of your base stations' view and back, while the others are fine. You don't have to do anything. Once it has been more than 2 inches below the floor for 10 seconds, SteamVR works out again where it is. Stand still while it does if you can. That tracker is gone for about 12 seconds and then comes back by itself. It tries twice at most. It can't tell when a tracker is wrong but above the floor, and it does nothing when several are below it. It only works with trackers that have their own wireless receiver, like Vive Trackers.");
@@ -2590,7 +2593,7 @@ void drawInterface(bool isOverlay, double currentTime)
     drawMainView(currentTime);
 
     buildVersionInfo();
-    buildExperimentalQuestion();
+    buildTrackingFixesNotice();
 #if OS_WINDOWS
     buildIndexNotice();
 #endif

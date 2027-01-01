@@ -69,9 +69,44 @@ ConfigurationError ConfigurationManager::init()
             if (error)
                 LOG_WARNING("Couldn't keep the unreadable configuration file: {}", error.message());
         }
+        turnOnTrackingFixes();
         saveConfiguration();
+    } else {
+        turnOnTrackingFixes();
     }
     return err;
+}
+
+// Everything on by default except for the T-poses, which are being phased out, and what needs certain hardware (see
+// setUpIndexFixes). Until the notice about it is answered, so the switches of someone who already used this fork stay as
+// they are. They aren't the defaults in the struct, as a switch that's missing in an older file has to stay off too
+void ConfigurationManager::turnOnTrackingFixes()
+{
+    if (m_config.experimental_offered)
+        return;
+    for (const auto& calibration : m_config.calibrations) {
+        // the two don't mix, and this one was chosen
+        if (calibration.continuous.is_active) {
+            LOG_INFO("Continuous calibration is on, leaving the tracking fixes as they are");
+            m_config.experimental_offered = true;
+            return;
+        }
+    }
+    if (m_config.calibrations.empty()) // the very first start, without a file
+        m_config.calibrations.emplace_back();
+    for (auto& calibration : m_config.calibrations) {
+        calibration.hold_base_stations = true;
+        calibration.realign_after_sleep = true;
+        calibration.realign_after_restart = true;
+        calibration.realign_any_time_t_pose = true; // doesn't need a T-pose, despite the name
+        calibration.remember_worn_trackers = true;
+        calibration.realign_height = true;
+        calibration.realign_turn_from_walk = true;
+        calibration.realign_with_touch = true;
+        calibration.undo_headset_jumps = true;
+        calibration.restart_stuck_trackers = OS_WINDOWS;
+    }
+    m_config.warn_station_moves = true;
 }
 
 ConfigurationError ConfigurationManager::loadConfiguration()
@@ -471,5 +506,6 @@ void ConfigurationManager::resetConfiguration()
         LOG_WARN("Config loaded with 0 calibrations. Creating initial calibration entry...");
         m_config.calibrations.emplace_back();
     }
+    turnOnTrackingFixes();
 }
 }

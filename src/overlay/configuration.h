@@ -38,6 +38,7 @@ public:
     [[nodiscard]] inline Configuration* getConfiguration() { return &m_config; }
 
 private:
+    void turnOnTrackingFixes();
     bool upgradeConfigToLatest(const uint32_t readVersion, glz::generic* configPath);
 
 private:
